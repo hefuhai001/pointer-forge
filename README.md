@@ -6,6 +6,7 @@ PointerForge 是一个使用纯 Rust 与 egui 构建的跨平台鼠标指针定�
 
 - **主题库**：浏览、创建、编辑、导出、删除本地主题；首次启动自动生成 6 套原创内置主题：`Aurora Glass`、`Neon Arcade`、`Sakura Breeze`、`Mecha Core`、`Pixel Paws`、`Boo!`。
 - **可视化编辑器**：覆盖 Windows 的 17 个系统光标角色，支持预览画布、热点坐标、帧延迟、变体尺寸、元数据编辑、图片替换与角色移除。
+- **AI 创作**：在设置中配置任意 OpenAI 兼容的 Chat Completions 模型（API 地址、API Key、模型名称），上传 1–3 张参考图并描述风格，AI 会生成包含 6 个角色的 SVG 鼠标主题并自动保存到主题库。
 - **多格式导入**：支持 Windows `.cur` / `.ani`、Xcursor 主题目录或压缩包、PNG / JPEG / WebP / GIF / SVG 图片，以及 `.pforge` 主题包。
 - **多格式导出**：可导出 `.pforge`、Windows `.cur` / `.ani`、Xcursor 文件。
 - **安全应用**：应用前自动快照当前系统光标设置，写入事务日志，应用后读回校验；失败自动回滚。顶部恢复按钮可一键恢复首次应用前的系统默认光标，设置中可恢复最近一次备份。
@@ -19,6 +20,7 @@ PointerForge 是一个使用纯 Rust 与 egui 构建的跨平台鼠标指针定�
 | `pf-core` | 领域模型：17 个光标角色、主题 / 变体 / 帧校验、`.pforge` 清单 DTO、应用数据路径 |
 | `pf-format` | CUR / ANI / Xcursor / `.pforge` 编解码、导入导出、主题库存储 |
 | `pf-render` | 图片解码（PNG / JPEG / WebP / GIF / SVG）、缩放、重采样与内置主题生成 |
+| `pf-ai` | OpenAI 兼容 AI 客户端、参考图预处理、SVG 主题解析与校验 |
 | `pf-platform` | 平台后端 trait、能力 / 快照 / 校验模型、备份、事务日志、应用与恢复服务 |
 | `pf-platform-windows` | Windows 原生后端：`HKCU\Control Panel\Cursors`、`SPI_SETCURSORS`、读回校验与恢复 |
 | `pf-platform-linux` | Linux 后端：Xcursor 安装与 GNOME / KDE / Xfce / Sway / Hyprland / 通用适配器 |
@@ -91,6 +93,15 @@ cargo run -p pf-cli -- path
 ```
 
 全局选项：`--data-dir <DIR>` 覆盖数据目录，`--json` 输出机器可读 JSON。
+
+## AI 创作
+
+1. 打开「设置 → AI 模型」，填写 OpenAI 兼容的 API 地址（如 `https://api.openai.com/v1`）、API Key 和模型名称（需支持视觉输入，如 `gpt-4o-mini`、`qwen-vl-plus`、`gemini-2.0-flash`）。
+2. 点击「测试连接」确认接口可用。
+3. 打开「AI 创作」，上传 1–3 张参考图（可选），填写风格描述或点击风格标签。
+4. 点击「生成主题」，AI 会返回 6 个角色的 SVG 光标，应用自动校验、保存并打开编辑器。
+
+API Key 仅保存在本机 `config/ai.json`，不会上传到除你配置的模型接口之外的任何地方。
 
 ## 打包与分发
 

@@ -14,6 +14,7 @@ path = "src/main.rs"
 pf-core = { path = "../pf-core" }
 pf-format = { path = "../pf-format" }
 pf-render = { path = "../pf-render" }
+pf-ai = { path = "../pf-ai" }
 pf-platform = { path = "../pf-platform" }
 pf-backends = { path = "../pf-backends" }
 eframe.workspace = true

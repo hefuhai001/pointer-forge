@@ -9,6 +9,7 @@ use egui::{
     Align, Align2, Color32, Context, FontData, FontDefinitions, FontFamily, FontId, Layout,
     RichText, ScrollArea, Sense, Stroke, TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
+use pf_ai::{AiConfig, PreparedImage};
 use pf_backends::detect_backend;
 use pf_core::{AppPaths, RoleId, Theme, ThemeSummary};
 use pf_format::ThemeStore;
@@ -26,11 +27,51 @@ use std::time::{Duration, Instant};
 
 const BUILTINS_VERSION: &str = "1";
 
+const AI_STYLE_CHIPS: [(&str, &str, &str, &str); 6] = [
+    (
+        "可爱",
+        "Cute",
+        "可爱、圆润、柔和配色",
+        "cute, rounded, soft palette",
+    ),
+    (
+        "科技",
+        "Tech",
+        "科技感、发光线条、深色高对比",
+        "tech, glowing lines, high contrast on dark",
+    ),
+    (
+        "极简",
+        "Minimal",
+        "极简、干净线条、少色",
+        "minimal, clean lines, limited palette",
+    ),
+    (
+        "像素",
+        "Pixel",
+        "像素风、清晰方块边缘",
+        "pixel art, crisp blocky edges",
+    ),
+    (
+        "手绘",
+        "Hand-drawn",
+        "手绘、水彩质感、自然笔触",
+        "hand-drawn, watercolor texture, natural strokes",
+    ),
+    (
+        "霓虹",
+        "Neon",
+        "霓虹赛博朋克、荧光撞色",
+        "neon cyberpunk, fluorescent colors",
+    ),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum View {
     Library,
     Editor,
     Import,
+    Ai,
     Settings,
 }
 
@@ -64,6 +105,13 @@ enum TaskResult {
         result: Result<SystemSnapshot, String>,
         default: bool,
     },
+    AiGenerate(Result<Theme, String>),
+    AiTest(Result<String, String>),
+}
+
+struct AiReference {
+    prepared: PreparedImage,
+    texture: Option<TextureHandle>,
 }
 
 struct EditorState {
@@ -127,6 +175,11 @@ pub struct PointerForgeApp {
     library_previews: HashMap<String, TextureHandle>,
     last_import: Option<ThemeSummary>,
     last_import_warnings: Vec<String>,
+    ai_config: AiConfig,
+    ai_prompt: String,
+    ai_references: Vec<AiReference>,
+    ai_error: Option<String>,
+    ai_show_key: bool,
 }
 
 impl PointerForgeApp {
@@ -174,6 +227,7 @@ impl PointerForgeApp {
         }
         let active_theme_id = load_active_theme(&paths);
         let pending = pending_apply(&paths).ok().flatten();
+        let ai_config = load_ai_config(&paths);
 
         let mut app = Self {
             paths,
@@ -196,6 +250,11 @@ impl PointerForgeApp {
             library_previews: HashMap::new(),
             last_import: None,
             last_import_warnings: Vec::new(),
+            ai_config,
+            ai_prompt: String::new(),
+            ai_references: Vec::new(),
+            ai_error: None,
+            ai_show_key: false,
         };
         if app.pending.is_some() {
             app.set_status(
@@ -402,6 +461,129 @@ impl PointerForgeApp {
         self.replace_role_image(&path);
     }
 
+    fn save_ai_config(&self) {
+        if let Ok(bytes) = serde_json::to_vec_pretty(&self.ai_config) {
+            let _ = std::fs::create_dir_all(self.paths.config_root());
+            let _ = std::fs::write(self.paths.config_root().join("ai.json"), bytes);
+        }
+    }
+
+    fn pick_ai_reference(&mut self) {
+        let Some(paths) = rfd::FileDialog::new()
+            .set_title(self.lang.tr("选择参考图", "Choose reference images"))
+            .add_filter("Images", &["png", "gif", "svg", "jpg", "jpeg", "webp"])
+            .pick_files()
+        else {
+            return;
+        };
+        for path in paths {
+            self.add_ai_reference(&path);
+        }
+    }
+
+    fn add_ai_reference(&mut self, path: &Path) {
+        if self.ai_references.len() >= 3 {
+            self.set_status(
+                StatusKind::Warning,
+                self.lang.tr(
+                    "最多添加 3 张参考图。",
+                    "You can add up to 3 reference images.",
+                ),
+            );
+            return;
+        }
+        match pf_ai::prepare_reference_image(path) {
+            Ok(prepared) => {
+                self.ai_references.push(AiReference {
+                    prepared,
+                    texture: None,
+                });
+                self.ai_error = None;
+            }
+            Err(err) => self.set_status(
+                StatusKind::Error,
+                format!(
+                    "{}: {err}",
+                    self.lang
+                        .tr("无法读取参考图", "Could not read reference image")
+                ),
+            ),
+        }
+    }
+
+    fn start_ai_generate(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        if !self.ai_config.is_configured() {
+            self.ai_error = Some(
+                self.lang
+                    .tr(
+                        "请先在设置中配置 AI 模型（API 地址、API Key、模型名称）。",
+                        "Configure an AI model in Settings first (API base URL, API key, model).",
+                    )
+                    .to_string(),
+            );
+            self.set_status(
+                StatusKind::Warning,
+                self.lang
+                    .tr("尚未配置 AI 模型。", "No AI model is configured."),
+            );
+            return;
+        }
+        let prompt = self.ai_prompt.trim().to_string();
+        if prompt.is_empty() && self.ai_references.is_empty() {
+            self.set_status(
+                StatusKind::Warning,
+                self.lang.tr(
+                    "请填写风格描述或添加参考图。",
+                    "Describe the style or add a reference image.",
+                ),
+            );
+            return;
+        }
+        let config = self.ai_config.clone();
+        let references: Vec<PreparedImage> = self
+            .ai_references
+            .iter()
+            .map(|reference| reference.prepared.clone())
+            .collect();
+        let (tx, rx) = mpsc::channel();
+        self.task_rx = Some(rx);
+        self.busy = Some(
+            self.lang
+                .tr("AI 正在生成主题…", "AI is generating a theme…")
+                .to_string(),
+        );
+        self.ai_error = None;
+        self.status = None;
+        std::thread::spawn(move || {
+            let result = pf_ai::generate_theme(&config, &prompt, &references)
+                .map_err(|err| format!("{err:#}"));
+            let _ = tx.send(TaskResult::AiGenerate(result));
+        });
+    }
+
+    fn start_ai_test(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.save_ai_config();
+        let config = self.ai_config.clone();
+        let (tx, rx) = mpsc::channel();
+        self.task_rx = Some(rx);
+        self.busy = Some(
+            self.lang
+                .tr("正在测试 AI 连接…", "Testing AI connection…")
+                .to_string(),
+        );
+        self.status = None;
+        std::thread::spawn(move || {
+            let result = pf_ai::test_connection(&config).map_err(|err| format!("{err:#}"));
+            let _ = tx.send(TaskResult::AiTest(result));
+        });
+    }
+
     fn handle_dropped_files(&mut self, ctx: &Context) {
         let dropped: Vec<PathBuf> = ctx.input(|input| {
             input
@@ -412,7 +594,11 @@ impl PointerForgeApp {
                 .collect()
         });
         for path in dropped {
-            self.import_path(&path);
+            if self.view == View::Ai && is_image_path(&path) {
+                self.add_ai_reference(&path);
+            } else {
+                self.import_path(&path);
+            }
         }
     }
 
@@ -511,6 +697,78 @@ impl PointerForgeApp {
                 self.set_status(
                     StatusKind::Error,
                     format!("{}: {err}", self.lang.tr("恢复失败", "Restore failed")),
+                );
+            }
+            TaskResult::AiGenerate(Ok(mut theme)) => {
+                let existing: HashSet<String> = self
+                    .summaries
+                    .iter()
+                    .map(|summary| summary.id.clone())
+                    .collect();
+                let base = theme.id.clone();
+                let mut candidate = base.clone();
+                let mut suffix = 2;
+                while existing.contains(&candidate) {
+                    candidate = format!("{base}-{suffix}");
+                    suffix += 1;
+                }
+                theme.id = candidate;
+                match self.store.save(&theme) {
+                    Ok(summary) => {
+                        self.reload_summaries();
+                        self.ai_error = None;
+                        let id = summary.id.clone();
+                        let name = summary.name.clone();
+                        self.load_editor(&id);
+                        self.set_status(
+                            StatusKind::Success,
+                            format!(
+                                "{} '{}'",
+                                self.lang
+                                    .tr("AI 主题已生成并保存：", "AI theme generated and saved:"),
+                                name
+                            ),
+                        );
+                    }
+                    Err(err) => {
+                        self.ai_error = Some(format!("{err:#}"));
+                        self.set_status(
+                            StatusKind::Error,
+                            format!(
+                                "{}: {err}",
+                                self.lang.tr("保存 AI 主题失败", "Could not save AI theme")
+                            ),
+                        );
+                    }
+                }
+            }
+            TaskResult::AiGenerate(Err(err)) => {
+                self.ai_error = Some(err.clone());
+                self.set_status(
+                    StatusKind::Error,
+                    format!(
+                        "{}: {err}",
+                        self.lang.tr("AI 生成失败", "AI generation failed")
+                    ),
+                );
+            }
+            TaskResult::AiTest(Ok(message)) => {
+                self.set_status(
+                    StatusKind::Success,
+                    format!(
+                        "{} {message}",
+                        self.lang.tr("AI 连接成功：", "AI connection OK:")
+                    ),
+                );
+            }
+            TaskResult::AiTest(Err(err)) => {
+                self.ai_error = Some(err.clone());
+                self.set_status(
+                    StatusKind::Error,
+                    format!(
+                        "{}: {err}",
+                        self.lang.tr("AI 连接失败", "AI connection failed")
+                    ),
                 );
             }
         }
@@ -1123,6 +1381,20 @@ impl PointerForgeApp {
                 .clicked()
                 {
                     next_view = Some(View::Import);
+                }
+                ui.add_space(2.0);
+                if sidebar_item(
+                    ui,
+                    &icons,
+                    p,
+                    Icon::Sparkle,
+                    self.lang.tr("AI 创作", "AI Studio"),
+                    self.view == View::Ai,
+                    true,
+                )
+                .clicked()
+                {
+                    next_view = Some(View::Ai);
                 }
                 ui.add_space(2.0);
                 if sidebar_item(
@@ -2467,11 +2739,343 @@ impl PointerForgeApp {
         }
     }
 
+    fn ai_view(&mut self, ui: &mut Ui) {
+        let p = self.palette();
+        let icons = self.icons.clone();
+        let mut pick_reference = false;
+        let mut remove_reference: Option<usize> = None;
+        let mut generate = false;
+        let mut go_settings = false;
+        let mut append_style: Option<&'static str> = None;
+
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(self.lang.tr("AI 创作", "AI Studio"))
+                    .strong()
+                    .size(22.0)
+                    .color(p.text),
+            );
+            ui.add_space(6.0);
+            badge(
+                ui,
+                p,
+                self.lang.tr("OpenAI 兼容", "OpenAI-compatible"),
+                p.accent,
+            );
+        });
+        ui.add_space(10.0);
+        ScrollArea::vertical()
+            .id_salt("ai_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                card(ui, p, |ui| {
+                    ui.horizontal(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                        paint_icon(
+                            &icons,
+                            ui.painter(),
+                            ui.ctx(),
+                            rect,
+                            Icon::Sparkle,
+                            p.accent,
+                        );
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(self.lang.tr("AI 模型", "AI model"))
+                                    .size(11.5)
+                                    .strong()
+                                    .color(p.muted),
+                            );
+                            if self.ai_config.is_configured() {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} · {}",
+                                        self.ai_config.model.trim(),
+                                        self.ai_config.base_url.trim()
+                                    ))
+                                    .size(13.0)
+                                    .color(p.text),
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new(self.lang.tr(
+                                        "尚未配置 AI 模型",
+                                        "No AI model configured",
+                                    ))
+                                    .size(13.0)
+                                    .color(p.warning),
+                                );
+                            }
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icon_label_button(
+                                ui,
+                                &icons,
+                                p,
+                                Icon::Settings,
+                                self.lang.tr("配置模型", "Configure"),
+                                ButtonStyle::Secondary,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                go_settings = true;
+                            }
+                        });
+                    });
+                });
+                ui.add_space(10.0);
+                card(ui, p, |ui| {
+                    section_title(ui, p, self.lang.tr("参考图", "Reference images"));
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for index in 0..self.ai_references.len() {
+                            let reference = &mut self.ai_references[index];
+                            if reference.texture.is_none() {
+                                let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                                    [
+                                        reference.prepared.width as usize,
+                                        reference.prepared.height as usize,
+                                    ],
+                                    &reference.prepared.rgba,
+                                );
+                                reference.texture = Some(ui.ctx().load_texture(
+                                    format!("ai-reference-{index}"),
+                                    color_image,
+                                    TextureOptions::LINEAR,
+                                ));
+                            }
+                            let texture_id =
+                                reference.texture.as_ref().map(|texture| texture.id());
+                            let (rect, response) =
+                                ui.allocate_exact_size(vec2(96.0, 96.0), Sense::hover());
+                            let painter = ui.painter_at(rect);
+                            painter.rect_filled(rect, 10.0, p.control);
+                            painter.rect_stroke(
+                                rect,
+                                10.0,
+                                Stroke::new(1.0, p.border),
+                                egui::StrokeKind::Inside,
+                            );
+                            if let Some(texture_id) = texture_id {
+                                painter.image(
+                                    texture_id,
+                                    rect.shrink(4.0),
+                                    egui::Rect::from_min_max(
+                                        pos2(0.0, 0.0),
+                                        pos2(1.0, 1.0),
+                                    ),
+                                    Color32::WHITE,
+                                );
+                            }
+                            let remove_rect = egui::Rect::from_min_size(
+                                pos2(rect.right() - 24.0, rect.top() + 4.0),
+                                vec2(20.0, 20.0),
+                            );
+                            let remove_response = ui.interact(
+                                remove_rect,
+                                ui.scope_id().with(("ai-ref-remove", index)),
+                                Sense::click(),
+                            );
+                            let remove_painter = ui.painter_at(remove_rect);
+                            remove_painter.circle_filled(remove_rect.center(), 9.0, p.card);
+                            remove_painter.circle_stroke(
+                                remove_rect.center(),
+                                9.0,
+                                Stroke::new(1.0, p.border),
+                            );
+                            paint_icon(
+                                &icons,
+                                &remove_painter,
+                                ui.ctx(),
+                                remove_rect.shrink(4.0),
+                                Icon::Close,
+                                p.text,
+                            );
+                            if remove_response.clicked() {
+                                remove_reference = Some(index);
+                            }
+                            response.on_hover_text(&reference.prepared.name);
+                        }
+                        if self.ai_references.len() < 3 {
+                            let (rect, response) =
+                                ui.allocate_exact_size(vec2(96.0, 96.0), Sense::click());
+                            let painter = ui.painter_at(rect);
+                            painter.rect_filled(rect, 10.0, p.control);
+                            painter.rect_stroke(
+                                rect,
+                                10.0,
+                                Stroke::new(1.0, p.border),
+                                egui::StrokeKind::Inside,
+                            );
+                            paint_icon(
+                                &icons,
+                                &painter,
+                                ui.ctx(),
+                                egui::Rect::from_center_size(
+                                    rect.center() - vec2(0.0, 9.0),
+                                    vec2(22.0, 22.0),
+                                ),
+                                Icon::Plus,
+                                p.accent,
+                            );
+                            let galley = ui.painter().layout_no_wrap(
+                                self.lang.tr("添加参考图", "Add image").to_string(),
+                                FontId::proportional(11.0),
+                                Color32::PLACEHOLDER,
+                            );
+                            painter.galley(
+                                pos2(
+                                    rect.center().x - galley.size().x / 2.0,
+                                    rect.center().y + 10.0,
+                                ),
+                                galley,
+                                p.muted,
+                            );
+                            if response.clicked() {
+                                pick_reference = true;
+                            }
+                        }
+                    });
+                    if self.ai_references.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(self.lang.tr(
+                                "可选：上传 1–3 张参考图，AI 会参考配色与风格。",
+                                "Optional: add 1–3 reference images for palette and style.",
+                            ))
+                            .size(11.5)
+                            .color(p.muted),
+                        );
+                    }
+                });
+                ui.add_space(10.0);
+                card(ui, p, |ui| {
+                    section_title(ui, p, self.lang.tr("风格描述", "Style description"));
+                    ui.add_space(8.0);
+                    let hint = self.lang.tr(
+                        "例如：一只圆润可爱的橘猫，奶油色高光，适合浅色和深色桌面…",
+                        "e.g. A round, cute orange cat with cream highlights, readable on light and dark desktops…",
+                    );
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.ai_prompt)
+                            .desired_rows(4)
+                            .desired_width(f32::INFINITY)
+                            .hint_text(hint)
+                            .font(FontId::proportional(13.0)),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for (label_zh, label_en, keyword_zh, keyword_en) in AI_STYLE_CHIPS {
+                            let label = self.lang.tr(label_zh, label_en);
+                            let button = egui::Button::new(
+                                RichText::new(label).size(11.5).color(p.text),
+                            )
+                            .fill(p.control)
+                            .stroke(Stroke::new(1.0, p.border))
+                            .corner_radius(6)
+                            .min_size(vec2(0.0, 24.0));
+                            if ui.add(button).clicked() {
+                                append_style = Some(if self.lang == Lang::Zh {
+                                    keyword_zh
+                                } else {
+                                    keyword_en
+                                });
+                            }
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+                let can_generate = self.busy.is_none()
+                    && self.ai_config.is_configured()
+                    && (!self.ai_prompt.trim().is_empty() || !self.ai_references.is_empty());
+                ui.horizontal(|ui| {
+                    if icon_label_button(
+                        ui,
+                        &icons,
+                        p,
+                        Icon::Sparkle,
+                        self.lang.tr("生成主题", "Generate theme"),
+                        ButtonStyle::Primary,
+                        can_generate,
+                    )
+                    .clicked()
+                    {
+                        generate = true;
+                    }
+                    if self.busy.is_some() {
+                        ui.spinner();
+                        if let Some(busy) = &self.busy {
+                            ui.label(RichText::new(busy).size(12.0).color(p.muted));
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(self.lang.tr(
+                        "生成后会自动保存到主题库并打开编辑器，可继续调整热点、帧延迟或替换图片。",
+                        "Generated themes are saved to the library and opened in the editor, where you can refine hotspots, delays, or artwork.",
+                    ))
+                    .size(11.5)
+                    .color(p.muted),
+                );
+                if let Some(error) = &self.ai_error {
+                    ui.add_space(10.0);
+                    egui::Frame::NONE
+                        .fill(p.danger.gamma_multiply(0.10))
+                        .stroke(Stroke::new(1.0, p.danger.gamma_multiply(0.35)))
+                        .corner_radius(10)
+                        .inner_margin(egui::Margin::symmetric(12, 10))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    vec2(16.0, 16.0),
+                                    Sense::hover(),
+                                );
+                                paint_icon(
+                                    &icons,
+                                    ui.painter(),
+                                    ui.ctx(),
+                                    rect,
+                                    Icon::Error,
+                                    p.danger,
+                                );
+                                ui.label(RichText::new(error).size(12.0).color(p.text));
+                            });
+                        });
+                }
+            });
+        if let Some(index) = remove_reference {
+            if index < self.ai_references.len() {
+                self.ai_references.remove(index);
+            }
+        }
+        if let Some(keyword) = append_style {
+            if !self.ai_prompt.trim().is_empty() {
+                self.ai_prompt.push_str("，");
+            }
+            self.ai_prompt.push_str(keyword);
+            self.ai_error = None;
+        }
+        if pick_reference {
+            self.pick_ai_reference();
+        }
+        if generate {
+            self.start_ai_generate();
+        }
+        if go_settings {
+            self.view = View::Settings;
+        }
+    }
+
     fn settings_view(&mut self, ui: &mut Ui) {
         let p = self.palette();
         let icons = self.icons.clone();
         let mut restore = false;
         let mut open_data = false;
+        let mut save_ai = false;
+        let mut test_ai = false;
         ui.label(
             RichText::new(self.lang.tr("设置", "Settings"))
                 .strong()
@@ -2571,6 +3175,90 @@ impl PointerForgeApp {
                                 self.save_settings();
                             }
                         });
+                    });
+                });
+                ui.add_space(10.0);
+                card(ui, p, |ui| {
+                    section_title(ui, p, self.lang.tr("AI 模型", "AI model"));
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(self.lang.tr("API 地址", "API base URL"))
+                            .size(12.0)
+                            .color(p.muted),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.ai_config.base_url)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("https://api.openai.com/v1"),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(self.lang.tr("API Key", "API key"))
+                                .size(12.0)
+                                .color(p.muted),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.checkbox(
+                                &mut self.ai_show_key,
+                                self.lang.tr("显示", "Show"),
+                            );
+                        });
+                    });
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.ai_config.api_key)
+                            .password(!self.ai_show_key)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("sk-..."),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(self.lang.tr("模型名称", "Model"))
+                            .size(12.0)
+                            .color(p.muted),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.ai_config.model)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("gpt-4o-mini"),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(self.lang.tr(
+                            "支持 OpenAI 兼容的 Chat Completions 接口；API Key 仅保存在本机 config/ai.json。",
+                            "Works with OpenAI-compatible Chat Completions APIs; the API key is stored locally in config/ai.json.",
+                        ))
+                        .size(11.0)
+                        .color(p.muted),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if icon_label_button(
+                            ui,
+                            &icons,
+                            p,
+                            Icon::Save,
+                            self.lang.tr("保存配置", "Save config"),
+                            ButtonStyle::Primary,
+                            self.busy.is_none(),
+                        )
+                        .clicked()
+                        {
+                            save_ai = true;
+                        }
+                        if icon_label_button(
+                            ui,
+                            &icons,
+                            p,
+                            Icon::Sparkle,
+                            self.lang.tr("测试连接", "Test connection"),
+                            ButtonStyle::Secondary,
+                            self.busy.is_none(),
+                        )
+                        .clicked()
+                        {
+                            test_ai = true;
+                        }
                     });
                 });
                 ui.add_space(10.0);
@@ -2696,6 +3384,16 @@ impl PointerForgeApp {
         if restore {
             self.request_restore_latest();
         }
+        if save_ai {
+            self.save_ai_config();
+            self.set_status(
+                StatusKind::Success,
+                self.lang.tr("AI 配置已保存。", "AI configuration saved."),
+            );
+        }
+        if test_ai {
+            self.start_ai_test();
+        }
     }
 }
 
@@ -2721,6 +3419,7 @@ impl eframe::App for PointerForgeApp {
                     View::Library => self.library_view(ui),
                     View::Editor => self.editor_view(ui),
                     View::Import => self.import_view(ui),
+                    View::Ai => self.ai_view(ui),
                     View::Settings => self.settings_view(ui),
                 }
             });
@@ -2736,6 +3435,24 @@ fn level_color(p: Palette, level: SupportLevel) -> Color32 {
         SupportLevel::L3 => p.muted,
         SupportLevel::Experimental => Color32::from_rgb(255, 149, 0),
     }
+}
+
+fn load_ai_config(paths: &AppPaths) -> AiConfig {
+    let path = paths.config_root().join("ai.json");
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn is_image_path(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| extension.to_ascii_lowercase())
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "svg")
+    )
 }
 
 fn load_settings(paths: &AppPaths) -> UiSettings {

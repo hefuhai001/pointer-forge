@@ -1,0 +1,20 @@
+[package]
+name = "pf-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "AI-assisted cursor theme generation for PointerForge"
+
+[dependencies]
+pf-core = { path = "../pf-core" }
+pf-render = { path = "../pf-render" }
+base64.workspace = true
+image.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
