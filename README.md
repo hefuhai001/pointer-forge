@@ -1,41 +1,66 @@
+<div align="center">
+
 # PointerForge · 指针工坊
 
-PointerForge 是一个使用纯 Rust 与 egui 构建的跨平台鼠标指针定制桌面应用。它提供主题库、可视化编辑器、多格式导入导出、平台能力探测、应用前自动备份与一键恢复，并附带命令行工具 `pf`。
+**纯 Rust + egui 的跨平台鼠标指针定制桌面应用**
+
+[![Rust](https://img.shields.io/badge/Rust-1.95%2B-orange?logo=rust)](https://www.rust-lang.org/)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#许可)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)](#平台支持矩阵)
+
+从参考图到一套完整的鼠标指针主题：导入、AI 生成、可视化编辑、预览、应用、恢复，一站式完成。
+
+</div>
+
+![PointerForge 主题库](docs/screenshots/library-light.png)
+
+## 界面预览
+
+| 主题库 · 深色 | 主题库 · 浅色 |
+| --- | --- |
+| ![主题库深色](docs/screenshots/library-dark.png) | ![主题库浅色](docs/screenshots/library-light.png) |
+
+| 可视化编辑器 | AI 创作 |
+| --- | --- |
+| ![可视化编辑器](docs/screenshots/editor-light.png) | ![AI 创作](docs/screenshots/ai-studio-final.png) |
+
+| AI 模型配置 | AI 生成效果 |
+| --- | --- |
+| ![AI 模型配置](docs/screenshots/settings-ai.png) | ![AI 生成效果](docs/screenshots/ai-generated.jpg) |
 
 ## 功能概览
 
 - **主题库**：浏览、创建、编辑、导出、删除本地主题；首次启动自动生成 6 套原创内置主题：`Aurora Glass`、`Neon Arcade`、`Sakura Breeze`、`Mecha Core`、`Pixel Paws`、`Boo!`。
+- **AI 创作**：接入任意 OpenAI 兼容的 Chat Completions 模型，上传 1–3 张参考图并描述风格，AI 会生成包含 6 个角色的 SVG 鼠标主题并自动保存到主题库。
 - **可视化编辑器**：覆盖 Windows 的 17 个系统光标角色，支持预览画布、热点坐标、帧延迟、变体尺寸、元数据编辑、图片替换与角色移除。
-- **AI 创作**：在设置中配置任意 OpenAI 兼容的 Chat Completions 模型（API 地址、API Key、模型名称），上传 1–3 张参考图并描述风格，AI 会生成包含 6 个角色的 SVG 鼠标主题并自动保存到主题库。
 - **多格式导入**：支持 Windows `.cur` / `.ani`、Xcursor 主题目录或压缩包、PNG / JPEG / WebP / GIF / SVG 图片，以及 `.pforge` 主题包。
 - **多格式导出**：可导出 `.pforge`、Windows `.cur` / `.ani`、Xcursor 文件。
 - **安全应用**：应用前自动快照当前系统光标设置，写入事务日志，应用后读回校验；失败自动回滚。顶部恢复按钮可一键恢复首次应用前的系统默认光标，设置中可恢复最近一次备份。
 - **平台能力透明**：界面与 CLI 都会显示当前平台的支持级别、后端名称与限制说明。
 - **双语界面**：简体中文 / English 即时切换，支持浅色 / 深色主题。
 
-## 工作区结构
+## AI 创作
 
-| Crate | 说明 |
-| --- | --- |
-| `pf-core` | 领域模型：17 个光标角色、主题 / 变体 / 帧校验、`.pforge` 清单 DTO、应用数据路径 |
-| `pf-format` | CUR / ANI / Xcursor / `.pforge` 编解码、导入导出、主题库存储 |
-| `pf-render` | 图片解码（PNG / JPEG / WebP / GIF / SVG）、缩放、重采样与内置主题生成 |
-| `pf-ai` | OpenAI 兼容 AI 客户端、参考图预处理、SVG 主题解析与校验 |
-| `pf-platform` | 平台后端 trait、能力 / 快照 / 校验模型、备份、事务日志、应用与恢复服务 |
-| `pf-platform-windows` | Windows 原生后端：`HKCU\Control Panel\Cursors`、`SPI_SETCURSORS`、读回校验与恢复 |
-| `pf-platform-linux` | Linux 后端：Xcursor 安装与 GNOME / KDE / Xfce / Sway / Hyprland / 通用适配器 |
-| `pf-platform-macos` | macOS 后端：当前为 L3 编辑 / 导出模式，系统级应用返回不可用 |
-| `pf-backends` | 按目标平台选择后端 |
-| `pf-cli` | 命令行工具 `pf` |
-| `pf-ui` | egui 桌面应用 `pointerforge` |
+1. 打开「设置 → AI 模型」，填写 OpenAI 兼容的 API 地址（如 `https://api.openai.com/v1`）、API Key 和模型名称（需支持视觉输入，如 `gpt-4o-mini`、`qwen-vl-plus`、`gemini-2.0-flash`）。
+2. 点击「测试连接」确认接口可用。
+3. 打开「AI 创作」，上传 1–3 张参考图（可选），填写风格描述或点击风格标签。
+4. 点击「生成主题」，AI 会返回 6 个角色的 SVG 光标，应用自动校验、保存并打开编辑器。
 
-## 环境要求
+默认开启「大胆创意（角色 + 大箭头）」模式：AI 会使用干净的标准箭头轮廓，把参考图中的角色以二次元 / Q 版风格画在箭头正上方（大眼睛、腮红、粗描边），并让文本、链接、忙碌、精确选择、不可用等角色都有对应的角色化造型；关闭后可获得更简洁的风格。风格标签中还提供「二次元」「角色」「趴箭头」等快捷提示。
+
+对 DeepSeek 等推理模型，应用会自动关闭思考模式，并在接口不支持 `response_format` / `enable_thinking` 时自动回退重试，避免思考过程耗尽输出 token。
+
+API Key 仅保存在本机 `config/ai.json`，不会上传到除你配置的模型接口之外的任何地方。
+
+## 快速开始
+
+### 环境要求
 
 - Rust 1.95 或更新版本（edition 2024）
 - Windows 10/11、现代 Linux 桌面或 macOS
 - 构建 UI 需要可用的图形驱动；默认使用 wgpu，失败时自动回退到 glow，也可用 `--renderer=glow` 强制指定
 
-## 构建与运行
+### 构建与运行
 
 ```bash
 # 运行桌面应用
@@ -94,17 +119,6 @@ cargo run -p pf-cli -- path
 
 全局选项：`--data-dir <DIR>` 覆盖数据目录，`--json` 输出机器可读 JSON。
 
-## AI 创作
-
-1. 打开「设置 → AI 模型」，填写 OpenAI 兼容的 API 地址（如 `https://api.openai.com/v1`）、API Key 和模型名称（需支持视觉输入，如 `gpt-4o-mini`、`qwen-vl-plus`、`gemini-2.0-flash`）。
-2. 点击「测试连接」确认接口可用。
-3. 打开「AI 创作」，上传 1–3 张参考图（可选），填写风格描述或点击风格标签。
-4. 点击「生成主题」，AI 会返回 6 个角色的 SVG 光标，应用自动校验、保存并打开编辑器。
-
-默认开启「大胆创意（角色 + 大箭头）」模式：AI 会使用干净的标准箭头轮廓，把参考图中的角色以二次元 / Q 版风格画在箭头正上方（大眼睛、腮红、粗描边），并让文本、链接、忙碌、精确选择、不可用等角色都有对应的角色化造型；关闭后可获得更简洁的风格。风格标签中还提供「二次元」「角色」「趴箭头」等快捷提示。对 DeepSeek 等推理模型，应用会自动关闭思考模式并在接口不支持时回退重试，避免思考过程耗尽输出 token。
-
-API Key 仅保存在本机 `config/ai.json`，不会上传到除你配置的模型接口之外的任何地方。
-
 ## 打包与分发
 
 仓库提供三平台打包脚本与 GitHub Actions 工作流：
@@ -122,6 +136,22 @@ API Key 仅保存在本机 `config/ai.json`，不会上传到除你配置的模�
 - **CI**：`.github/workflows/release.yml` 在推送 `v*` 标签或手动触发时构建三平台产物并上传；标签构建还会创建 GitHub Release。
 
 > 说明：Windows 发布版使用 GUI 子系统，不会弹出黑色命令行窗口；调试版保留控制台以便查看日志。
+
+## 工作区结构
+
+| Crate | 说明 |
+| --- | --- |
+| `pf-core` | 领域模型：17 个光标角色、主题 / 变体 / 帧校验、`.pforge` 清单 DTO、应用数据路径 |
+| `pf-format` | CUR / ANI / Xcursor / `.pforge` 编解码、导入导出、主题库存储 |
+| `pf-render` | 图片解码（PNG / JPEG / WebP / GIF / SVG）、缩放、重采样与内置主题生成 |
+| `pf-ai` | OpenAI 兼容 AI 客户端、参考图预处理、SVG 主题解析与校验 |
+| `pf-platform` | 平台后端 trait、能力 / 快照 / 校验模型、备份、事务日志、应用与恢复服务 |
+| `pf-platform-windows` | Windows 原生后端：`HKCU\Control Panel\Cursors`、`SPI_SETCURSORS`、读回校验与恢复 |
+| `pf-platform-linux` | Linux 后端：Xcursor 安装与 GNOME / KDE / Xfce / Sway / Hyprland / 通用适配器 |
+| `pf-platform-macos` | macOS 后端：当前为 L3 编辑 / 导出模式，系统级应用返回不可用 |
+| `pf-backends` | 按目标平台选择后端 |
+| `pf-cli` | 命令行工具 `pf` |
+| `pf-ui` | egui 桌面应用 `pointerforge` |
 
 ## 平台支持矩阵
 
@@ -154,6 +184,10 @@ API Key 仅保存在本机 `config/ai.json`，不会上传到除你配置的模�
 cargo test --workspace
 cargo check -p pf-platform-linux --target x86_64-unknown-linux-gnu
 ```
+
+## 参与贡献
+
+欢迎提交 Issue 和 Pull Request。无论是新的内置主题、平台适配、AI 提示词改进还是界面细节，都欢迎一起把 PointerForge 做得更好。
 
 ## 许可
 
