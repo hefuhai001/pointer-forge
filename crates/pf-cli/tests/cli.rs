@@ -69,6 +69,31 @@ fn sample_list_export_import_and_delete_workflow() {
 }
 
 #[test]
+fn builtins_command_saves_all_builtin_themes() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let builtins = pf_json(&data_dir, &["--json", "builtins"]);
+    let list = builtins.as_array().unwrap();
+    assert_eq!(list.len(), 6);
+    let ids: Vec<&str> = list
+        .iter()
+        .map(|summary| summary["id"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "com.pointerforge.aurora",
+        "com.pointerforge.neon",
+        "com.pointerforge.sakura",
+        "com.pointerforge.mecha",
+        "com.pointerforge.pixel",
+        "com.pointerforge.ghost",
+    ] {
+        assert!(ids.contains(&expected), "missing {expected}");
+    }
+    let listed = pf_json(&data_dir, &["--json", "list"]);
+    assert_eq!(listed.as_array().unwrap().len(), 6);
+}
+
+#[test]
 fn probe_reports_a_backend() {
     let dir = tempfile::tempdir().unwrap();
     let capability = pf_json(dir.path(), &["--json", "probe"]);

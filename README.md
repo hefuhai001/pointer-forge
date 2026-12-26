@@ -4,7 +4,7 @@ PointerForge 是一个使用纯 Rust 与 egui 构建的跨平台鼠标指针定�
 
 ## 功能概览
 
-- **主题库**：浏览、创建、编辑、导出、删除本地主题；首次启动自动生成原创示例主题 `Aurora Glass`（`com.pointerforge.aurora`）。
+- **主题库**：浏览、创建、编辑、导出、删除本地主题；首次启动自动生成 6 套原创内置主题：`Aurora Glass`、`Neon Arcade`、`Sakura Breeze`、`Mecha Core`、`Pixel Paws`、`Boo!`。
 - **可视化编辑器**：覆盖 Windows 的 17 个系统光标角色，支持预览画布、热点坐标、帧延迟、变体尺寸、元数据编辑、图片替换与角色移除。
 - **多格式导入**：支持 Windows `.cur` / `.ani`、Xcursor 主题目录或压缩包、PNG / JPEG / WebP / GIF / SVG 图片，以及 `.pforge` 主题包。
 - **多格式导出**：可导出 `.pforge`、Windows `.cur` / `.ani`、Xcursor 文件。
@@ -18,7 +18,7 @@ PointerForge 是一个使用纯 Rust 与 egui 构建的跨平台鼠标指针定�
 | --- | --- |
 | `pf-core` | 领域模型：17 个光标角色、主题 / 变体 / 帧校验、`.pforge` 清单 DTO、应用数据路径 |
 | `pf-format` | CUR / ANI / Xcursor / `.pforge` 编解码、导入导出、主题库存储 |
-| `pf-render` | 图片解码（PNG / JPEG / WebP / GIF / SVG）、缩放、重采样与示例主题生成 |
+| `pf-render` | 图片解码（PNG / JPEG / WebP / GIF / SVG）、缩放、重采样与内置主题生成 |
 | `pf-platform` | 平台后端 trait、能力 / 快照 / 校验模型、备份、事务日志、应用与恢复服务 |
 | `pf-platform-windows` | Windows 原生后端：`HKCU\Control Panel\Cursors`、`SPI_SETCURSORS`、读回校验与恢复 |
 | `pf-platform-linux` | Linux 后端：Xcursor 安装与 GNOME / KDE / Xfce / Sway / Hyprland / 通用适配器 |
@@ -61,6 +61,9 @@ cargo run -p pf-cli -- probe
 
 # 创建内置示例主题
 cargo run -p pf-cli -- sample
+
+# 创建全部内置主题
+cargo run -p pf-cli -- builtins
 
 # 查看主题库
 cargo run -p pf-cli -- list
@@ -141,4 +144,4 @@ cargo check -p pf-platform-linux --target x86_64-unknown-linux-gnu
 
 ## 许可
 
-代码采用 MIT OR Apache-2.0 双许可。内置示例主题 `Aurora Glass` 为 PointerForge 原创内容，以 CC0 发布。
+代码采用 MIT OR Apache-2.0 双许可。内置主题（`Aurora Glass`、`Neon Arcade`、`Sakura Breeze`、`Mecha Core`、`Pixel Paws`、`Boo!`）均为 PointerForge 原创内容，以 CC0 发布。

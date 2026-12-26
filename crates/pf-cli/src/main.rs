@@ -33,6 +33,8 @@ enum Commands {
     Import { path: PathBuf },
     /// Create and save the built-in original sample theme.
     Sample,
+    /// Create and save all built-in cursor themes.
+    Builtins,
     /// Apply a theme from the local library.
     Apply {
         theme_id: String,
@@ -92,7 +94,9 @@ fn run() -> Result<()> {
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&summaries)?);
             } else if summaries.is_empty() {
-                println!("No themes in the library. Run `pf sample` or `pf import <path>`.");
+                println!(
+                    "No themes in the library. Run `pf builtins`, `pf sample`, or `pf import <path>`."
+                );
             } else {
                 println!(
                     "{:<32} {:<24} {:>6} {:>7}  {}",
@@ -142,6 +146,20 @@ fn run() -> Result<()> {
                     "Saved sample theme '{}' ({}). Apply it with: pf apply {}",
                     summary.name, summary.id, summary.id
                 );
+            }
+        }
+        Commands::Builtins => {
+            let mut summaries = Vec::new();
+            for theme in pf_render::builtin_themes() {
+                summaries.push(store.save(&theme)?);
+            }
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&summaries)?);
+            } else {
+                println!("Saved {} built-in themes:", summaries.len());
+                for summary in &summaries {
+                    println!("  {} ({})", summary.name, summary.id);
+                }
             }
         }
         Commands::Apply { theme_id, size } => {

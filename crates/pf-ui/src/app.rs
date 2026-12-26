@@ -17,11 +17,13 @@ use pf_platform::{
     apply_theme, list_backups, now_unix_millis, pending_apply, restore_latest,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
+
+const BUILTINS_VERSION: &str = "1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum View {
@@ -141,10 +143,28 @@ impl PointerForgeApp {
         let apply_size = settings.apply_size;
 
         let mut summaries = store.list().unwrap_or_default();
-        if summaries.is_empty() {
-            let sample = pf_render::sample_theme();
-            if store.save(&sample).is_ok() {
+        let builtins_marker = paths.config_root().join("builtins.version");
+        let seeded_version = std::fs::read_to_string(&builtins_marker).unwrap_or_default();
+        if seeded_version.trim() != BUILTINS_VERSION {
+            let existing: HashSet<String> =
+                summaries.iter().map(|summary| summary.id.clone()).collect();
+            let mut changed = false;
+            let mut all_saved = true;
+            for theme in pf_render::builtin_themes() {
+                if existing.contains(&theme.id) {
+                    continue;
+                }
+                match store.save(&theme) {
+                    Ok(_) => changed = true,
+                    Err(_) => all_saved = false,
+                }
+            }
+            if changed {
                 summaries = store.list().unwrap_or_default();
+            }
+            if all_saved {
+                let _ = std::fs::create_dir_all(paths.config_root());
+                let _ = std::fs::write(&builtins_marker, BUILTINS_VERSION);
             }
         }
         let active_theme_id = load_active_theme(&paths);
@@ -848,10 +868,14 @@ impl PointerForgeApp {
         }
         let theme = self.store.load(theme_id).ok()?;
         let frame = theme
-            .roles
-            .get(&RoleId::Arrow)
-            .or_else(|| theme.roles.values().next())
-            .and_then(|role| role.variants.first())
+            .best_variant(RoleId::Arrow, Some(64))
+            .or_else(|| {
+                theme
+                    .roles
+                    .values()
+                    .next()
+                    .and_then(|role| role.variants.first())
+            })
             .and_then(|variant| variant.frames.first())?;
         let image = &frame.image;
         let color_image = egui::ColorImage::from_rgba_unmultiplied(

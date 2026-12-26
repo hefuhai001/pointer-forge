@@ -293,14 +293,80 @@ pub fn resample_theme(theme: &Theme, sizes: &[u16]) -> Result<Theme, RenderError
     Ok(result)
 }
 
-/// An original, CC0 sample theme used for first-run demos and tests.
-pub fn sample_theme() -> Theme {
-    let mut theme = Theme::new("com.pointerforge.aurora", "Aurora Glass");
+fn static_role(svg: &str, hotspot_32: (u16, u16)) -> Role {
+    let image_32 = rasterize_svg_at(svg.as_bytes(), 32, 32).expect("built-in SVG must render");
+    let image_64 = rasterize_svg_at(svg.as_bytes(), 64, 64).expect("built-in SVG must render");
+    Role {
+        variants: vec![
+            Variant {
+                size_px: 32,
+                scale: 1.0,
+                hotspot: hotspot_32,
+                frames: vec![Frame {
+                    image: image_32,
+                    delay_ms: 0,
+                }],
+            },
+            Variant {
+                size_px: 64,
+                scale: 2.0,
+                hotspot: (hotspot_32.0 * 2, hotspot_32.1 * 2),
+                frames: vec![Frame {
+                    image: image_64,
+                    delay_ms: 0,
+                }],
+            },
+        ],
+    }
+}
+
+fn animated_role(frames_svg: &[String], delay_ms: u16, hotspot_32: (u16, u16)) -> Role {
+    let mut variants = Vec::new();
+    for (size, scale) in [(32u16, 1.0f32), (64, 2.0)] {
+        let mut frames = Vec::new();
+        for svg in frames_svg {
+            let image = rasterize_svg_at(svg.as_bytes(), size as u32, size as u32)
+                .expect("built-in SVG must render");
+            frames.push(Frame { image, delay_ms });
+        }
+        let hotspot = (hotspot_32.0 * size / 32, hotspot_32.1 * size / 32);
+        variants.push(Variant {
+            size_px: size,
+            scale,
+            hotspot,
+            frames,
+        });
+    }
+    Role { variants }
+}
+
+fn theme_with_roles(id: &str, name: &str, description: &str, roles: Vec<(RoleId, Role)>) -> Theme {
+    let mut theme = Theme::new(id, name);
     theme.version = "1.0.0".into();
     theme.author = Some("PointerForge".into());
     theme.license = Some("CC0-1.0".into());
-    theme.description = Some("Original sample cursor theme for PointerForge.".into());
+    theme.description = Some(description.into());
+    for (role_id, role) in roles {
+        theme.roles.insert(role_id, role);
+    }
+    theme.validate().expect("built-in theme must be valid");
+    theme
+}
 
+/// All original, CC0 cursor themes bundled with PointerForge.
+pub fn builtin_themes() -> Vec<Theme> {
+    vec![
+        sample_theme(),
+        neon_theme(),
+        sakura_theme(),
+        mecha_theme(),
+        pixel_theme(),
+        ghost_theme(),
+    ]
+}
+
+/// An original, CC0 sample theme used for first-run demos and tests.
+pub fn sample_theme() -> Theme {
     let arrow_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
 <path d="M3 2 L3 25 L9.5 19.5 L14 29 L18 27 L13.5 18 L22 18 Z" fill="#f8fafc" stroke="#0f172a" stroke-width="2" stroke-linejoin="round"/>
 <path d="M5.5 6 L5.5 20 L9 16.8 L12.2 24 L14 23.2 L10.8 16 L17 16 Z" fill="#38bdf8"/>
@@ -313,74 +379,394 @@ pub fn sample_theme() -> Theme {
 <path d="M12 28 C9 25 8 22 8 19 V12 C8 10.5 9.2 9.5 10.5 9.5 C11.8 9.5 13 10.5 13 12 V7 C13 5.5 14.2 4.5 15.5 4.5 C16.8 4.5 18 5.5 18 7 V12 V9 C18 7.5 19.2 6.5 20.5 6.5 C21.8 6.5 23 7.5 23 9 V14 V12 C23 10.5 24.2 9.5 25.5 9.5 C26.8 9.5 28 10.5 28 12 V21 C28 25 25 28 21 28 Z" fill="#f8fafc" stroke="#0f172a" stroke-width="2" stroke-linejoin="round"/>
 <path d="M13 17 H23" stroke="#38bdf8" stroke-width="2" stroke-linecap="round"/>
 </svg>"##;
-
-    for (role, svg, hotspot_32) in [
-        (RoleId::Arrow, arrow_svg, (3u16, 2u16)),
-        (RoleId::Text, text_svg, (16, 16)),
-        (RoleId::Link, hand_svg, (13, 5)),
-    ] {
-        let image_32 = rasterize_svg_at(svg.as_bytes(), 32, 32).expect("sample SVG must render");
-        let image_64 = rasterize_svg_at(svg.as_bytes(), 64, 64).expect("sample SVG must render");
-        let hotspot_64 = (hotspot_32.0 * 2, hotspot_32.1 * 2);
-        theme.roles.insert(
-            role,
-            Role {
-                variants: vec![
-                    Variant {
-                        size_px: 32,
-                        scale: 1.0,
-                        hotspot: hotspot_32,
-                        frames: vec![Frame {
-                            image: image_32,
-                            delay_ms: 0,
-                        }],
-                    },
-                    Variant {
-                        size_px: 64,
-                        scale: 2.0,
-                        hotspot: hotspot_64,
-                        frames: vec![Frame {
-                            image: image_64,
-                            delay_ms: 0,
-                        }],
-                    },
-                ],
-            },
-        );
-    }
-
-    let mut busy_variants = Vec::new();
-    for (size, scale) in [(32u16, 1.0f32), (64, 2.0)] {
-        let mut frames = Vec::new();
-        for angle in [0, 90, 180, 270] {
-            let svg = format!(
+    let busy_frames: Vec<String> = [0, 90, 180, 270]
+        .into_iter()
+        .map(|angle| {
+            format!(
                 r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
 <circle cx="16" cy="16" r="10" fill="none" stroke="#0f172a" stroke-width="5"/>
 <path d="M16 6 A10 10 0 0 1 26 16" fill="none" stroke="#38bdf8" stroke-width="3" stroke-linecap="round" transform="rotate({angle} 16 16)"/>
 </svg>"##
-            );
-            let image = rasterize_svg_at(svg.as_bytes(), size as u32, size as u32)
-                .expect("sample SVG must render");
-            frames.push(Frame {
-                image,
-                delay_ms: 100,
-            });
-        }
-        busy_variants.push(Variant {
-            size_px: size,
-            scale,
-            hotspot: (size / 2, size / 2),
-            frames,
-        });
-    }
-    theme.roles.insert(
-        RoleId::Busy,
-        Role {
-            variants: busy_variants,
-        },
-    );
-    theme.validate().expect("sample theme must be valid");
-    theme
+            )
+        })
+        .collect();
+    theme_with_roles(
+        "com.pointerforge.aurora",
+        "Aurora Glass",
+        "Original sample cursor theme for PointerForge.",
+        vec![
+            (RoleId::Arrow, static_role(arrow_svg, (3, 2))),
+            (RoleId::Text, static_role(text_svg, (16, 16))),
+            (RoleId::Link, static_role(hand_svg, (13, 5))),
+            (RoleId::Busy, animated_role(&busy_frames, 100, (16, 16))),
+        ],
+    )
+}
+
+fn neon_theme() -> Theme {
+    let arrow_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<defs>
+<linearGradient id="neon" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="#00f0ff"/>
+<stop offset="1" stop-color="#ff2bd6"/>
+</linearGradient>
+</defs>
+<path d="M3 2 L3 25 L9.5 19.5 L14 29 L18 27 L13.5 18 L22 18 Z" fill="#12081f" stroke="#12081f" stroke-width="2.5" stroke-linejoin="round"/>
+<path d="M3 2 L3 25 L9.5 19.5 L14 29 L18 27 L13.5 18 L22 18 Z" fill="#1b0b2e" stroke="url(#neon)" stroke-width="1.6" stroke-linejoin="round"/>
+<path d="M5.5 6 L5.5 20 L9 16.8 L12.2 24 L14 23.2 L10.8 16 L17 16 Z" fill="#ff2bd6"/>
+<path d="M5.5 6 L5.5 20 L9 16.8 L12.2 24 L14 23.2 L10.8 16 L17 16 Z" fill="none" stroke="#00f0ff" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M24 3 L25 6 L28 7 L25 8 L24 11 L23 8 L20 7 L23 6 Z" fill="#ffe600"/>
+</svg>"##;
+    let text_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<path d="M10 4 H22 M10 28 H22 M16 4 V28" fill="none" stroke="#12081f" stroke-width="6" stroke-linecap="round"/>
+<path d="M10 4 H22 M10 28 H22 M16 4 V28" fill="none" stroke="#00f0ff" stroke-width="2.6" stroke-linecap="round"/>
+<path d="M16 8 V24" fill="none" stroke="#ff2bd6" stroke-width="1.4" stroke-linecap="round"/>
+</svg>"##;
+    let link_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<path d="M12 28 C9 25 8 22 8 19 V12 C8 10.5 9.2 9.5 10.5 9.5 C11.8 9.5 13 10.5 13 12 V7 C13 5.5 14.2 4.5 15.5 4.5 C16.8 4.5 18 5.5 18 7 V12 V9 C18 7.5 19.2 6.5 20.5 6.5 C21.8 6.5 23 7.5 23 9 V14 V12 C23 10.5 24.2 9.5 25.5 9.5 C26.8 9.5 28 10.5 28 12 V21 C28 25 25 28 21 28 Z" fill="#1b0b2e" stroke="#00f0ff" stroke-width="1.6" stroke-linejoin="round"/>
+<path d="M13 17 H23" stroke="#ff2bd6" stroke-width="2" stroke-linecap="round"/>
+<path d="M24 3 L25 6 L28 7 L25 8 L24 11 L23 8 L20 7 L23 6 Z" fill="#ffe600"/>
+</svg>"##;
+    let precision_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<circle cx="16" cy="16" r="7" fill="none" stroke="#12081f" stroke-width="4.5"/>
+<path d="M16 2 V10 M16 22 V30 M2 16 H10 M22 16 H30" stroke="#12081f" stroke-width="4.5" stroke-linecap="round"/>
+<circle cx="16" cy="16" r="7" fill="none" stroke="#00f0ff" stroke-width="2"/>
+<path d="M16 2 V10 M16 22 V30 M2 16 H10 M22 16 H30" stroke="#00f0ff" stroke-width="2" stroke-linecap="round"/>
+<circle cx="16" cy="16" r="2" fill="#ff2bd6"/>
+</svg>"##;
+    let unavailable_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<circle cx="16" cy="16" r="10" fill="#12081f" stroke="#12081f" stroke-width="2"/>
+<circle cx="16" cy="16" r="10" fill="none" stroke="#ff2bd6" stroke-width="2.4"/>
+<path d="M9 9 L23 23" stroke="#00f0ff" stroke-width="2.6" stroke-linecap="round"/>
+</svg>"##;
+    let busy_frames: Vec<String> = (0..8)
+        .map(|index| {
+            let angle = index * 45;
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<circle cx="16" cy="16" r="9.5" fill="none" stroke="#12081f" stroke-width="5"/>
+<circle cx="16" cy="16" r="9.5" fill="none" stroke="#ff2bd6" stroke-width="2.4" stroke-opacity="0.35"/>
+<path d="M16 6.5 A9.5 9.5 0 0 1 25.5 16" fill="none" stroke="#00f0ff" stroke-width="3" stroke-linecap="round" transform="rotate({angle} 16 16)"/>
+<circle cx="16" cy="16" r="2" fill="#ffe600"/>
+</svg>"##
+            )
+        })
+        .collect();
+    theme_with_roles(
+        "com.pointerforge.neon",
+        "Neon Arcade",
+        "Retro arcade neon cursors with a spinning glow ring.",
+        vec![
+            (RoleId::Arrow, static_role(arrow_svg, (3, 2))),
+            (RoleId::Text, static_role(text_svg, (16, 16))),
+            (RoleId::Link, static_role(link_svg, (13, 5))),
+            (RoleId::Busy, animated_role(&busy_frames, 80, (16, 16))),
+            (RoleId::Precision, static_role(precision_svg, (16, 16))),
+            (RoleId::Unavailable, static_role(unavailable_svg, (16, 16))),
+        ],
+    )
+}
+
+fn sakura_theme() -> Theme {
+    let arrow_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<defs>
+<linearGradient id="petal" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="#ffd1e3"/>
+<stop offset="1" stop-color="#ff8fb8"/>
+</linearGradient>
+</defs>
+<path d="M3 2 L3 25 L9.5 19.5 L14 29 L18 27 L13.5 18 L22 18 Z" fill="#fff7fb" stroke="#4a1d3a" stroke-width="2" stroke-linejoin="round"/>
+<path d="M5.5 6 L5.5 20 L9 16.8 L12.2 24 L14 23.2 L10.8 16 L17 16 Z" fill="url(#petal)"/>
+<g transform="translate(24 7)">
+<circle cx="0" cy="-3" r="2.2" fill="#ff8fb8"/>
+<circle cx="2.85" cy="-0.93" r="2.2" fill="#ff8fb8"/>
+<circle cx="1.76" cy="2.43" r="2.2" fill="#ff8fb8"/>
+<circle cx="-1.76" cy="2.43" r="2.2" fill="#ff8fb8"/>
+<circle cx="-2.85" cy="-0.93" r="2.2" fill="#ff8fb8"/>
+<circle cx="0" cy="0" r="1.6" fill="#ffcf5c"/>
+</g>
+</svg>"##;
+    let text_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<path d="M10 4 H22 M10 28 H22 M16 4 V28" fill="none" stroke="#4a1d3a" stroke-width="5.5" stroke-linecap="round"/>
+<path d="M10 4 H22 M10 28 H22 M16 4 V28" fill="none" stroke="#ff8fb8" stroke-width="2.6" stroke-linecap="round"/>
+<circle cx="16" cy="16" r="2.2" fill="#ffcf5c"/>
+</svg>"##;
+    let link_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<path d="M12 28 C9 25 8 22 8 19 V12 C8 10.5 9.2 9.5 10.5 9.5 C11.8 9.5 13 10.5 13 12 V7 C13 5.5 14.2 4.5 15.5 4.5 C16.8 4.5 18 5.5 18 7 V12 V9 C18 7.5 19.2 6.5 20.5 6.5 C21.8 6.5 23 7.5 23 9 V14 V12 C23 10.5 24.2 9.5 25.5 9.5 C26.8 9.5 28 10.5 28 12 V21 C28 25 25 28 21 28 Z" fill="#fff7fb" stroke="#4a1d3a" stroke-width="2" stroke-linejoin="round"/>
+<path d="M13 17 H23" stroke="#ff8fb8" stroke-width="2" stroke-linecap="round"/>
+<g transform="translate(24 7)">
+<circle cx="0" cy="-2.4" r="1.8" fill="#ff8fb8"/>
+<circle cx="2.28" cy="-0.74" r="1.8" fill="#ff8fb8"/>
+<circle cx="1.41" cy="1.94" r="1.8" fill="#ff8fb8"/>
+<circle cx="-1.41" cy="1.94" r="1.8" fill="#ff8fb8"/>
+<circle cx="-2.28" cy="-0.74" r="1.8" fill="#ff8fb8"/>
+<circle cx="0" cy="0" r="1.3" fill="#ffcf5c"/>
+</g>
+</svg>"##;
+    let precision_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<circle cx="16" cy="16" r="7" fill="none" stroke="#4a1d3a" stroke-width="4.5"/>
+<path d="M16 2 V10 M16 22 V30 M2 16 H10 M22 16 H30" stroke="#4a1d3a" stroke-width="4.5" stroke-linecap="round"/>
+<circle cx="16" cy="16" r="7" fill="none" stroke="#ff8fb8" stroke-width="2"/>
+<path d="M16 2 V10 M16 22 V30 M2 16 H10 M22 16 H30" stroke="#ff8fb8" stroke-width="2" stroke-linecap="round"/>
+<circle cx="16" cy="16" r="2" fill="#ffcf5c"/>
+</svg>"##;
+    let unavailable_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<circle cx="16" cy="16" r="10" fill="#fff7fb" stroke="#4a1d3a" stroke-width="2.4"/>
+<circle cx="16" cy="16" r="10" fill="none" stroke="#ff8fb8" stroke-width="1.6"/>
+<path d="M9 9 L23 23" stroke="#4a1d3a" stroke-width="3.2" stroke-linecap="round"/>
+<path d="M9 9 L23 23" stroke="#ff8fb8" stroke-width="1.6" stroke-linecap="round"/>
+</svg>"##;
+    let busy_frames: Vec<String> = (0..8)
+        .map(|index| {
+            let angle = index * 45;
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<g transform="rotate({angle} 16 16)">
+<ellipse cx="16" cy="9.5" rx="3.6" ry="5.2" fill="#ff8fb8" stroke="#4a1d3a" stroke-width="1.2"/>
+<ellipse cx="16" cy="9.5" rx="3.6" ry="5.2" fill="#ff8fb8" stroke="#4a1d3a" stroke-width="1.2" transform="rotate(72 16 16)"/>
+<ellipse cx="16" cy="9.5" rx="3.6" ry="5.2" fill="#ff8fb8" stroke="#4a1d3a" stroke-width="1.2" transform="rotate(144 16 16)"/>
+<ellipse cx="16" cy="9.5" rx="3.6" ry="5.2" fill="#ff8fb8" stroke="#4a1d3a" stroke-width="1.2" transform="rotate(216 16 16)"/>
+<ellipse cx="16" cy="9.5" rx="3.6" ry="5.2" fill="#ff8fb8" stroke="#4a1d3a" stroke-width="1.2" transform="rotate(288 16 16)"/>
+<circle cx="16" cy="16" r="3.2" fill="#ffcf5c" stroke="#4a1d3a" stroke-width="1.2"/>
+</g>
+</svg>"##
+            )
+        })
+        .collect();
+    theme_with_roles(
+        "com.pointerforge.sakura",
+        "Sakura Breeze",
+        "Soft pink blossom cursors with a spinning sakura spinner.",
+        vec![
+            (RoleId::Arrow, static_role(arrow_svg, (3, 2))),
+            (RoleId::Text, static_role(text_svg, (16, 16))),
+            (RoleId::Link, static_role(link_svg, (13, 5))),
+            (RoleId::Busy, animated_role(&busy_frames, 90, (16, 16))),
+            (RoleId::Precision, static_role(precision_svg, (16, 16))),
+            (RoleId::Unavailable, static_role(unavailable_svg, (16, 16))),
+        ],
+    )
+}
+
+fn mecha_theme() -> Theme {
+    let arrow_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<defs>
+<linearGradient id="core" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="#22d3ee"/>
+<stop offset="1" stop-color="#0ea5e9"/>
+</linearGradient>
+</defs>
+<path d="M3 2 L3 25 L9.5 19.5 L14 29 L18 27 L13.5 18 L22 18 Z" fill="#0b1220" stroke="#0b1220" stroke-width="2.5" stroke-linejoin="miter"/>
+<path d="M3 2 L3 25 L9.5 19.5 L14 29 L18 27 L13.5 18 L22 18 Z" fill="#1e293b" stroke="#22d3ee" stroke-width="1.5" stroke-linejoin="miter"/>
+<path d="M5.5 6 L5.5 20 L9 16.8 L12.2 24 L14 23.2 L10.8 16 L17 16 Z" fill="url(#core)"/>
+<path d="M6.5 8 L6.5 17 L8.5 15.2 L11.2 21.2" fill="none" stroke="#ff7a1a" stroke-width="1.2" stroke-linecap="round"/>
+<g transform="translate(25 7)" stroke="#22d3ee" stroke-width="1.2" fill="none">
+<circle cx="0" cy="0" r="3"/>
+<path d="M-5 0 H-2 M2 0 H5 M0 -5 V-2 M0 2 V5"/>
+</g>
+</svg>"##;
+    let text_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<path d="M10 4 H22 M10 28 H22 M16 4 V28" fill="none" stroke="#0b1220" stroke-width="6" stroke-linecap="square"/>
+<path d="M10 4 H22 M10 28 H22 M16 4 V28" fill="none" stroke="#22d3ee" stroke-width="2.4" stroke-linecap="square"/>
+<rect x="14.5" y="14.5" width="3" height="3" fill="#ff7a1a"/>
+</svg>"##;
+    let link_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<path d="M12 28 C9 25 8 22 8 19 V12 C8 10.5 9.2 9.5 10.5 9.5 C11.8 9.5 13 10.5 13 12 V7 C13 5.5 14.2 4.5 15.5 4.5 C16.8 4.5 18 5.5 18 7 V12 V9 C18 7.5 19.2 6.5 20.5 6.5 C21.8 6.5 23 7.5 23 9 V14 V12 C23 10.5 24.2 9.5 25.5 9.5 C26.8 9.5 28 10.5 28 12 V21 C28 25 25 28 21 28 Z" fill="#1e293b" stroke="#22d3ee" stroke-width="1.6" stroke-linejoin="round"/>
+<path d="M13 17 H23" stroke="#ff7a1a" stroke-width="2" stroke-linecap="round"/>
+<g transform="translate(25 7)" stroke="#22d3ee" stroke-width="1.2" fill="none">
+<circle cx="0" cy="0" r="3"/>
+<path d="M-5 0 H-2 M2 0 H5 M0 -5 V-2 M0 2 V5"/>
+</g>
+</svg>"##;
+    let precision_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<circle cx="16" cy="16" r="7" fill="none" stroke="#0b1220" stroke-width="4.5"/>
+<path d="M16 2 V10 M16 22 V30 M2 16 H10 M22 16 H30" stroke="#0b1220" stroke-width="4.5" stroke-linecap="square"/>
+<circle cx="16" cy="16" r="7" fill="none" stroke="#22d3ee" stroke-width="2"/>
+<path d="M16 2 V10 M16 22 V30 M2 16 H10 M22 16 H30" stroke="#22d3ee" stroke-width="2" stroke-linecap="square"/>
+<rect x="14.5" y="14.5" width="3" height="3" fill="#ff7a1a"/>
+</svg>"##;
+    let unavailable_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<polygon points="16,4 27,10 27,22 16,28 5,22 5,10" fill="#0b1220" stroke="#22d3ee" stroke-width="2"/>
+<path d="M10 10 L22 22" stroke="#ff7a1a" stroke-width="2.8" stroke-linecap="square"/>
+</svg>"##;
+    let busy_frames: Vec<String> = (0..8)
+        .map(|index| {
+            let angle = index * 45;
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<g transform="rotate({angle} 16 16)">
+<polygon points="16,4.5 25.5,10 25.5,22 16,27.5 6.5,22 6.5,10" fill="none" stroke="#0b1220" stroke-width="5" stroke-linejoin="miter"/>
+<polygon points="16,4.5 25.5,10 25.5,22 16,27.5 6.5,22 6.5,10" fill="#1e293b" stroke="#22d3ee" stroke-width="2" stroke-linejoin="miter"/>
+<polygon points="16,9 22,12.5 22,19.5 16,23 10,19.5 10,12.5" fill="none" stroke="#ff7a1a" stroke-width="1.6" stroke-linejoin="miter"/>
+<circle cx="16" cy="16" r="2.4" fill="#22d3ee"/>
+</g>
+</svg>"##
+            )
+        })
+        .collect();
+    theme_with_roles(
+        "com.pointerforge.mecha",
+        "Mecha Core",
+        "Sci-fi HUD cursors with a rotating reactor core.",
+        vec![
+            (RoleId::Arrow, static_role(arrow_svg, (3, 2))),
+            (RoleId::Text, static_role(text_svg, (16, 16))),
+            (RoleId::Link, static_role(link_svg, (13, 5))),
+            (RoleId::Busy, animated_role(&busy_frames, 80, (16, 16))),
+            (RoleId::Precision, static_role(precision_svg, (16, 16))),
+            (RoleId::Unavailable, static_role(unavailable_svg, (16, 16))),
+        ],
+    )
+}
+
+fn pixel_theme() -> Theme {
+    let arrow_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" shape-rendering="crispEdges">
+<path d="M2 2 L2 26 L8 20 L12 28 L16 26 L12 18 L20 18 Z" fill="#ff9f43" stroke="#2b1b12" stroke-width="2" stroke-linejoin="miter"/>
+<path d="M5 6 L5 20 L8 17 L11 24 L13 23 L10 16 L16 16 Z" fill="#ffe8c2"/>
+<g fill="#ff6b9d" stroke="#2b1b12" stroke-width="1">
+<rect x="21" y="6" width="2" height="2"/>
+<rect x="24" y="5" width="2" height="2"/>
+<rect x="27" y="6" width="2" height="2"/>
+<rect x="22" y="9" width="5" height="4"/>
+</g>
+</svg>"##;
+    let text_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" shape-rendering="crispEdges">
+<rect x="14" y="4" width="4" height="24" fill="#2b1b12"/>
+<rect x="15" y="5" width="2" height="22" fill="#ff9f43"/>
+<rect x="10" y="4" width="12" height="3" fill="#2b1b12"/>
+<rect x="11" y="5" width="10" height="1" fill="#ffe8c2"/>
+<rect x="10" y="25" width="12" height="3" fill="#2b1b12"/>
+<rect x="11" y="26" width="10" height="1" fill="#ffe8c2"/>
+</svg>"##;
+    let link_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" shape-rendering="crispEdges">
+<path d="M12 28 C9 25 8 22 8 19 V12 C8 10.5 9.2 9.5 10.5 9.5 C11.8 9.5 13 10.5 13 12 V7 C13 5.5 14.2 4.5 15.5 4.5 C16.8 4.5 18 5.5 18 7 V12 V9 C18 7.5 19.2 6.5 20.5 6.5 C21.8 6.5 23 7.5 23 9 V14 V12 C23 10.5 24.2 9.5 25.5 9.5 C26.8 9.5 28 10.5 28 12 V21 C28 25 25 28 21 28 Z" fill="#ff9f43" stroke="#2b1b12" stroke-width="2" stroke-linejoin="miter"/>
+<path d="M13 17 H23" stroke="#ffe8c2" stroke-width="2" stroke-linecap="square"/>
+<g fill="#ff6b9d" stroke="#2b1b12" stroke-width="1">
+<rect x="21" y="6" width="2" height="2"/>
+<rect x="24" y="5" width="2" height="2"/>
+<rect x="27" y="6" width="2" height="2"/>
+<rect x="22" y="9" width="5" height="4"/>
+</g>
+</svg>"##;
+    let precision_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" shape-rendering="crispEdges">
+<rect x="15" y="2" width="2" height="8" fill="#2b1b12"/>
+<rect x="15" y="22" width="2" height="8" fill="#2b1b12"/>
+<rect x="2" y="15" width="8" height="2" fill="#2b1b12"/>
+<rect x="22" y="15" width="8" height="2" fill="#2b1b12"/>
+<rect x="10" y="10" width="12" height="12" fill="none" stroke="#2b1b12" stroke-width="2"/>
+<rect x="12" y="12" width="8" height="8" fill="none" stroke="#ff9f43" stroke-width="2"/>
+<rect x="15" y="15" width="2" height="2" fill="#ff6b9d"/>
+</svg>"##;
+    let unavailable_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" shape-rendering="crispEdges">
+<rect x="10" y="4" width="12" height="24" fill="#2b1b12"/>
+<rect x="4" y="10" width="24" height="12" fill="#2b1b12"/>
+<rect x="6" y="6" width="20" height="20" fill="#2b1b12"/>
+<rect x="8" y="8" width="16" height="16" fill="#ffe8c2"/>
+<rect x="10" y="10" width="12" height="12" fill="#ff6b9d"/>
+<path d="M10 10 L22 22" stroke="#2b1b12" stroke-width="3"/>
+</svg>"##;
+    let busy_frames: Vec<String> = [0, 90, 180, 270]
+        .into_iter()
+        .map(|angle| {
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" shape-rendering="crispEdges">
+<g transform="rotate({angle} 16 16)">
+<path d="M6 16 L12 10 H20 L26 16 L20 22 H12 Z" fill="#ff9f43" stroke="#2b1b12" stroke-width="2" stroke-linejoin="miter"/>
+<path d="M20 16 L27 10 V22 Z" fill="#ff6b9d" stroke="#2b1b12" stroke-width="2" stroke-linejoin="miter"/>
+<rect x="10" y="14" width="2" height="2" fill="#2b1b12"/>
+<rect x="14" y="12" width="4" height="2" fill="#ffe8c2"/>
+<rect x="14" y="18" width="4" height="2" fill="#ffe8c2"/>
+</g>
+</svg>"##
+            )
+        })
+        .collect();
+    theme_with_roles(
+        "com.pointerforge.pixel",
+        "Pixel Paws",
+        "Chunky pixel-art cat paws and a spinning fish.",
+        vec![
+            (RoleId::Arrow, static_role(arrow_svg, (3, 2))),
+            (RoleId::Text, static_role(text_svg, (16, 16))),
+            (RoleId::Link, static_role(link_svg, (13, 5))),
+            (RoleId::Busy, animated_role(&busy_frames, 120, (16, 16))),
+            (RoleId::Precision, static_role(precision_svg, (16, 16))),
+            (RoleId::Unavailable, static_role(unavailable_svg, (16, 16))),
+        ],
+    )
+}
+
+fn ghost_theme() -> Theme {
+    let arrow_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<path d="M3 2 L3 25 L9.5 19.5 L14 29 L18 27 L13.5 18 L22 18 Z" fill="#f8fafc" stroke="#1e1b4b" stroke-width="2" stroke-linejoin="round"/>
+<path d="M5.5 6 L5.5 20 L9 16.8 L12.2 24 L14 23.2 L10.8 16 L17 16 Z" fill="#c4b5fd"/>
+<g transform="translate(23 8)">
+<path d="M-4 4 C-4 0 -1 -2 2 -2 C5 -2 8 0 8 4 V10 L6 8 L4 10 L2 8 L0 10 V4 Z" fill="#f8fafc" stroke="#1e1b4b" stroke-width="1.2" stroke-linejoin="round"/>
+<circle cx="0.5" cy="2" r="0.9" fill="#1e1b4b"/>
+<circle cx="4.5" cy="2" r="0.9" fill="#1e1b4b"/>
+<circle cx="-0.8" cy="4" r="0.8" fill="#f472b6" opacity="0.8"/>
+<circle cx="5.8" cy="4" r="0.8" fill="#f472b6" opacity="0.8"/>
+</g>
+</svg>"##;
+    let text_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<path d="M10 4 H22 M10 28 H22 M16 4 V28" fill="none" stroke="#1e1b4b" stroke-width="5.5" stroke-linecap="round"/>
+<path d="M10 4 H22 M10 28 H22 M16 4 V28" fill="none" stroke="#c4b5fd" stroke-width="2.6" stroke-linecap="round"/>
+<circle cx="16" cy="16" r="2" fill="#f472b6"/>
+</svg>"##;
+    let link_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<path d="M12 28 C9 25 8 22 8 19 V12 C8 10.5 9.2 9.5 10.5 9.5 C11.8 9.5 13 10.5 13 12 V7 C13 5.5 14.2 4.5 15.5 4.5 C16.8 4.5 18 5.5 18 7 V12 V9 C18 7.5 19.2 6.5 20.5 6.5 C21.8 6.5 23 7.5 23 9 V14 V12 C23 10.5 24.2 9.5 25.5 9.5 C26.8 9.5 28 10.5 28 12 V21 C28 25 25 28 21 28 Z" fill="#f8fafc" stroke="#1e1b4b" stroke-width="2" stroke-linejoin="round"/>
+<path d="M13 17 H23" stroke="#c4b5fd" stroke-width="2" stroke-linecap="round"/>
+<g transform="translate(23 8)">
+<path d="M-4 4 C-4 0 -1 -2 2 -2 C5 -2 8 0 8 4 V10 L6 8 L4 10 L2 8 L0 10 V4 Z" fill="#f8fafc" stroke="#1e1b4b" stroke-width="1.2" stroke-linejoin="round"/>
+<circle cx="0.5" cy="2" r="0.9" fill="#1e1b4b"/>
+<circle cx="4.5" cy="2" r="0.9" fill="#1e1b4b"/>
+</g>
+</svg>"##;
+    let precision_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<circle cx="16" cy="16" r="7" fill="none" stroke="#1e1b4b" stroke-width="4.5"/>
+<path d="M16 2 V10 M16 22 V30 M2 16 H10 M22 16 H30" stroke="#1e1b4b" stroke-width="4.5" stroke-linecap="round"/>
+<circle cx="16" cy="16" r="7" fill="none" stroke="#c4b5fd" stroke-width="2"/>
+<path d="M16 2 V10 M16 22 V30 M2 16 H10 M22 16 H30" stroke="#c4b5fd" stroke-width="2" stroke-linecap="round"/>
+<circle cx="16" cy="16" r="2" fill="#f472b6"/>
+</svg>"##;
+    let unavailable_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<circle cx="16" cy="16" r="10" fill="#f8fafc" stroke="#1e1b4b" stroke-width="2.4"/>
+<circle cx="16" cy="16" r="10" fill="none" stroke="#c4b5fd" stroke-width="1.6"/>
+<path d="M9 9 L23 23" stroke="#1e1b4b" stroke-width="3.2" stroke-linecap="round"/>
+<path d="M9 9 L23 23" stroke="#f472b6" stroke-width="1.6" stroke-linecap="round"/>
+</svg>"##;
+    let busy_frames: Vec<String> = (0..8)
+        .map(|index| {
+            let angle = index * 45;
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<path d="M5 5 L5.7 6.8 L7.5 7.5 L5.7 8.2 L5 10 L4.3 8.2 L2.5 7.5 L4.3 6.8 Z" fill="#fde047"/>
+<path d="M27 22 L27.6 23.6 L29 24.2 L27.6 24.8 L27 26.4 L26.4 24.8 L25 24.2 L26.4 23.6 Z" fill="#fde047"/>
+<g transform="rotate({angle} 16 16)">
+<path d="M8 18 C8 10 11 6 16 6 C21 6 24 10 24 18 V26 L21 23 L18 26 L16 23 L14 26 L11 23 L8 26 Z" fill="#f8fafc" stroke="#1e1b4b" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="13" cy="14" r="1.6" fill="#1e1b4b"/>
+<circle cx="19" cy="14" r="1.6" fill="#1e1b4b"/>
+<circle cx="11" cy="17" r="1.2" fill="#f472b6" opacity="0.8"/>
+<circle cx="21" cy="17" r="1.2" fill="#f472b6" opacity="0.8"/>
+<path d="M14 18 Q16 20 18 18" fill="none" stroke="#1e1b4b" stroke-width="1.2" stroke-linecap="round"/>
+</g>
+</svg>"##
+            )
+        })
+        .collect();
+    theme_with_roles(
+        "com.pointerforge.ghost",
+        "Boo!",
+        "Friendly little ghosts with a spinning haunt.",
+        vec![
+            (RoleId::Arrow, static_role(arrow_svg, (3, 2))),
+            (RoleId::Text, static_role(text_svg, (16, 16))),
+            (RoleId::Link, static_role(link_svg, (13, 5))),
+            (RoleId::Busy, animated_role(&busy_frames, 90, (16, 16))),
+            (RoleId::Precision, static_role(precision_svg, (16, 16))),
+            (RoleId::Unavailable, static_role(unavailable_svg, (16, 16))),
+        ],
+    )
 }
 
 fn sanitize_id(value: &str) -> String {
@@ -421,6 +807,41 @@ mod tests {
                 .chunks_exact(4)
                 .any(|pixel| pixel[3] > 0)
         );
+    }
+
+    #[test]
+    fn builtin_themes_are_valid_and_distinct() {
+        let themes = builtin_themes();
+        assert_eq!(themes.len(), 6);
+        let mut ids = std::collections::HashSet::new();
+        for theme in &themes {
+            theme.validate().unwrap();
+            assert!(ids.insert(theme.id.clone()), "duplicate id {}", theme.id);
+            for role in [RoleId::Arrow, RoleId::Text, RoleId::Link, RoleId::Busy] {
+                assert!(
+                    theme.roles.contains_key(&role),
+                    "{} is missing {}",
+                    theme.id,
+                    role.as_str()
+                );
+            }
+            if theme.id != "com.pointerforge.aurora" {
+                assert!(theme.roles.contains_key(&RoleId::Precision));
+                assert!(theme.roles.contains_key(&RoleId::Unavailable));
+            }
+            let busy = &theme.roles[&RoleId::Busy].variants[0];
+            assert!(busy.frames.len() > 1, "{} busy must animate", theme.id);
+            assert!(busy.frames.iter().all(|frame| frame.delay_ms > 0));
+            let arrow = &theme.roles[&RoleId::Arrow].variants[0];
+            assert_eq!(arrow.frames[0].image.width, 32);
+            assert!(
+                arrow.frames[0]
+                    .image
+                    .pixels
+                    .chunks_exact(4)
+                    .any(|pixel| pixel[3] > 0)
+            );
+        }
     }
 
     #[test]
