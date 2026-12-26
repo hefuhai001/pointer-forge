@@ -1,0 +1,126 @@
+# PointerForge · 指针工坊
+
+PointerForge 是一个使用纯 Rust 与 egui 构建的跨平台鼠标指针定制桌面应用。它提供主题库、可视化编辑器、多格式导入导出、平台能力探测、应用前自动备份与一键恢复，并附带命令行工具 `pf`。
+
+## 功能概览
+
+- **主题库**：浏览、创建、编辑、导出、删除本地主题；首次启动自动生成原创示例主题 `Aurora Glass`（`com.pointerforge.aurora`）。
+- **可视化编辑器**：覆盖 Windows 的 17 个系统光标角色，支持预览画布、热点坐标、帧延迟、变体尺寸、元数据编辑、图片替换与角色移除。
+- **多格式导入**：支持 Windows `.cur` / `.ani`、Xcursor 主题目录或压缩包、PNG / JPEG / WebP / GIF / SVG 图片，以及 `.pforge` 主题包。
+- **多格式导出**：可导出 `.pforge`、Windows `.cur` / `.ani`、Xcursor 文件。
+- **安全应用**：应用前自动快照当前系统光标设置，写入事务日志，应用后读回校验；失败自动回滚，并支持恢复最近一次备份。
+- **平台能力透明**：界面与 CLI 都会显示当前平台的支持级别、后端名称与限制说明。
+- **双语界面**：简体中文 / English 即时切换，支持浅色 / 深色主题。
+
+## 工作区结构
+
+| Crate | 说明 |
+| --- | --- |
+| `pf-core` | 领域模型：17 个光标角色、主题 / 变体 / 帧校验、`.pforge` 清单 DTO、应用数据路径 |
+| `pf-format` | CUR / ANI / Xcursor / `.pforge` 编解码、导入导出、主题库存储 |
+| `pf-render` | 图片解码（PNG / JPEG / WebP / GIF / SVG）、缩放、重采样与示例主题生成 |
+| `pf-platform` | 平台后端 trait、能力 / 快照 / 校验模型、备份、事务日志、应用与恢复服务 |
+| `pf-platform-windows` | Windows 原生后端：`HKCU\Control Panel\Cursors`、`SPI_SETCURSORS`、读回校验与恢复 |
+| `pf-platform-linux` | Linux 后端：Xcursor 安装与 GNOME / KDE / Xfce / Sway / Hyprland / 通用适配器 |
+| `pf-platform-macos` | macOS 后端：当前为 L3 编辑 / 导出模式，系统级应用返回不可用 |
+| `pf-backends` | 按目标平台选择后端 |
+| `pf-cli` | 命令行工具 `pf` |
+| `pf-ui` | egui 桌面应用 `pointerforge` |
+
+## 环境要求
+
+- Rust 1.95 或更新版本（edition 2024）
+- Windows 10/11、现代 Linux 桌面或 macOS
+- 构建 UI 需要可用的图形驱动；默认使用 wgpu，失败时自动回退到 glow，也可用 `--renderer=glow` 强制指定
+
+## 构建与运行
+
+```bash
+# 运行桌面应用
+cargo run -p pf-ui
+
+# 发布构建
+cargo build --release -p pf-ui -p pf-cli
+
+# 运行全部测试
+cargo test --workspace
+```
+
+桌面应用可选参数：
+
+```bash
+pointerforge --data-dir <DIR>      # 使用自定义数据目录（便于测试，不污染正式数据）
+pointerforge --renderer=glow       # 强制使用 glow 渲染器
+```
+
+## 命令行工具 `pf`
+
+```bash
+# 探测当前平台后端与支持级别
+cargo run -p pf-cli -- probe
+
+# 创建内置示例主题
+cargo run -p pf-cli -- sample
+
+# 查看主题库
+cargo run -p pf-cli -- list
+
+# 导入主题包、光标包或图片
+cargo run -p pf-cli -- import <PATH>
+
+# 应用主题（可选 --size 指定光标基准尺寸）
+cargo run -p pf-cli -- apply com.pointerforge.aurora --size 48
+
+# 查看未完成的应用事务
+cargo run -p pf-cli -- pending
+
+# 恢复最近一次应用前的系统光标设置
+cargo run -p pf-cli -- restore
+
+# 导出主题
+cargo run -p pf-cli -- export com.pointerforge.aurora ./out --format all
+
+# 删除主题
+cargo run -p pf-cli -- delete com.pointerforge.aurora
+
+# 查看数据目录
+cargo run -p pf-cli -- path
+```
+
+全局选项：`--data-dir <DIR>` 覆盖数据目录，`--json` 输出机器可读 JSON。
+
+## 平台支持矩阵
+
+| 平台 | 支持级别 | 状态 | 说明 |
+| --- | --- | --- | --- |
+| Windows 10/11 | L1 · 系统级 | 已实现并完成真实应用 / 恢复验证 | 写入当前用户 `HKCU\Control Panel\Cursors` 的 17 个角色与方案注册表，调用 `SystemParametersInfoW(SPI_SETCURSORS)` 并广播设置变更；应用后读回校验。UAC 安全桌面、锁屏、部分全屏游戏、远程桌面及自绘光标不受影响。 |
+| Linux | L1 · 系统级 | 已实现，通过 `x86_64-unknown-linux-gnu` 目标类型检查与纯函数测试；**尚未在真实 Linux 桌面运行验证** | 将 Xcursor 安装到 `~/.local/share/icons/pforge-*`，按桌面环境（GNOME / KDE / Xfce / Sway / Hyprland / 通用）写入配置并支持快照恢复。 |
+| macOS | L3 · 编辑 / 导出 | 仅编辑与导出；**未实现系统级光标替换** | 可导入、编辑、导出 `.pforge` / `.cur` / `.ani` / Xcursor，但 `apply` 返回不可用，不会修改系统光标。 |
+
+## 数据目录
+
+| 平台 | 数据目录 |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\PointerForge`（配置位于 `%APPDATA%\PointerForge`） |
+| Linux | `$XDG_DATA_HOME/pointerforge` 或 `~/.local/share/pointerforge`（配置位于 `$XDG_CONFIG_HOME/pointerforge`） |
+| macOS | `~/Library/Application Support/PointerForge` |
+
+目录内包含 `themes/`、`library/`、`installed/`、`backups/`、`journal/`、`logs/` 与 `config/`。
+
+## 安全与恢复
+
+- 应用主题前自动生成系统光标快照，保存到 `backups/`。
+- 应用过程写入事务日志 `journal/pending_apply.json`；异常中断后可通过 `pf pending` 查看，并用 `pf restore` 恢复。
+- 应用后读回注册表 / 配置文件并校验，校验失败会自动回滚到快照。
+- 所有系统修改仅针对当前用户，不需要管理员权限。
+
+## 测试
+
+```bash
+cargo test --workspace
+cargo check -p pf-platform-linux --target x86_64-unknown-linux-gnu
+```
+
+## 许可
+
+代码采用 MIT OR Apache-2.0 双许可。内置示例主题 `Aurora Glass` 为 PointerForge 原创内容，以 CC0 发布。
