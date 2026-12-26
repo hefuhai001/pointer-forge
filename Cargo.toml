@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/pf-core",
+    "crates/pf-format",
 ]
 
 [workspace.package]
