@@ -368,9 +368,7 @@ impl PointerForgeApp {
     }
 
     fn can_apply(&self) -> bool {
-        self.capability.available
-            && self.capability.level != SupportLevel::L3
-            && self.busy.is_none()
+        self.capability.available && self.capability.level != SupportLevel::L3
     }
 
     fn pick_import_file(&mut self) {
@@ -1006,6 +1004,14 @@ impl PointerForgeApp {
                         .clicked()
                         {
                             restore = true;
+                        }
+                        let (busy_rect, _) =
+                            ui.allocate_exact_size(vec2(24.0, 30.0), Sense::hover());
+                        if self.busy.is_some() {
+                            egui::Spinner::new()
+                                .size(14.0)
+                                .color(p.accent)
+                                .paint_at(ui, busy_rect);
                         }
                     });
                 });
