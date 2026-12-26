@@ -88,4 +88,23 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
+          name: PointerForge ${{ github.ref_name }}
+          body: |
+            PointerForge 第一个公开版本：纯 Rust + egui 的跨平台鼠标指针定制桌面应用。
+
+            ## 主要功能
+            - 6 套原创内置主题：Aurora Glass、Neon Arcade、Sakura Breeze、Mecha Core、Pixel Paws、Boo!
+            - AI 创作：支持自定义 OpenAI 兼容模型，上传参考图生成二次元 / Q 版角色鼠标主题
+            - 可视化编辑器：17 个系统光标角色、热点、帧延迟、变体尺寸、图片替换
+            - 多格式导入导出：.cur / .ani / Xcursor / .pforge / PNG / GIF / SVG
+            - 应用前自动备份、读回校验、失败回滚与一键恢复
+
+            ## 下载
+            - Windows 安装版：`PointerForge-0.1.0-windows-x64-setup.exe`
+            - Windows 免安装版：`PointerForge-0.1.0-windows-x64-portable.zip`
+            - Linux：`PointerForge-0.1.0-linux-x64.tar.gz` / `PointerForge-0.1.0-linux-x64.deb`
+            - macOS：`PointerForge-0.1.0-macos-x86_64.zip` / `.dmg`、`PointerForge-0.1.0-macos-arm64.zip` / `.dmg`（当前为 L3 编辑 / 导出模式，暂不支持系统级光标替换）
+
+            > Windows 发布版使用 GUI 子系统，不会弹出黑色命令行窗口。
           files: artifacts/*
+          fail_on_unmatched_files: false
