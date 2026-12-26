@@ -17,7 +17,9 @@ const ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="256" h
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let png_path = args.next().ok_or("usage: export_icon <out.png> [out.ico]")?;
+    let png_path = args
+        .next()
+        .ok_or("usage: export_icon <out.png> [out.ico]")?;
     let image = rasterize_svg_at(ICON_SVG.as_bytes(), 256, 256)?;
     let buffer = image::RgbaImage::from_raw(image.width, image.height, image.pixels)
         .ok_or("invalid icon buffer")?;

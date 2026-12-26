@@ -18,7 +18,7 @@ pf-platform = { path = "../pf-platform" }
 pf-backends = { path = "../pf-backends" }
 eframe.workspace = true
 egui.workspace = true
-egui-file-dialog.workspace = true
+rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

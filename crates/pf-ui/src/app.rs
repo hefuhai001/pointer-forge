@@ -4,7 +4,6 @@ use egui::{
     Align, Align2, Color32, Context, FontData, FontDefinitions, FontFamily, FontId, Layout,
     RichText, ScrollArea, Sense, Stroke, TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
-use egui_file_dialog::FileDialog;
 use pf_backends::detect_backend;
 use pf_core::{AppPaths, RoleId, Theme, ThemeSummary};
 use pf_format::ThemeStore;
@@ -30,12 +29,6 @@ enum View {
     Editor,
     Import,
     Settings,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DialogPurpose {
-    Import,
-    RoleImage,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,8 +86,6 @@ pub struct PointerForgeApp {
     editor: Option<EditorState>,
     active_theme_id: Option<String>,
     pending: Option<PendingApply>,
-    file_dialog: FileDialog,
-    dialog_purpose: DialogPurpose,
     task_rx: Option<Receiver<TaskResult>>,
     busy: Option<String>,
     status: Option<StatusMessage>,
@@ -132,15 +123,6 @@ impl PointerForgeApp {
         }
         let active_theme_id = load_active_theme(&paths);
         let pending = pending_apply(&paths).ok().flatten();
-        let file_dialog = FileDialog::new()
-            .add_file_filter_extensions(
-                "Cursor themes",
-                vec![
-                    "pforge", "cur", "ani", "zip", "png", "gif", "svg", "jpg", "jpeg", "webp",
-                ],
-            )
-            .default_file_filter("Cursor themes")
-            .title("Import cursor theme");
 
         let mut app = Self {
             paths,
@@ -153,8 +135,6 @@ impl PointerForgeApp {
             editor: None,
             active_theme_id,
             pending,
-            file_dialog,
-            dialog_purpose: DialogPurpose::Import,
             task_rx: None,
             busy: None,
             status: None,
@@ -227,19 +207,35 @@ impl PointerForgeApp {
             && self.busy.is_none()
     }
 
-    fn open_dialog(&mut self, purpose: DialogPurpose) {
-        self.dialog_purpose = purpose;
-        self.file_dialog.pick_file();
+    fn pick_import_file(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title(self.lang.tr("选择要导入的文件", "Choose a file to import"))
+            .add_filter(
+                "Cursor themes & images",
+                &[
+                    "pforge", "cur", "ani", "zip", "png", "gif", "svg", "jpg", "jpeg", "webp",
+                ],
+            )
+            .add_filter("PointerForge package", &["pforge"])
+            .add_filter("Windows cursors", &["cur", "ani"])
+            .add_filter("Images", &["png", "gif", "svg", "jpg", "jpeg", "webp"])
+            .add_filter("Archives", &["zip"])
+            .pick_file()
+        else {
+            return;
+        };
+        self.import_path(&path);
     }
 
-    fn poll_file_dialog(&mut self, ctx: &Context) {
-        self.file_dialog.update(ctx);
-        if let Some(path) = self.file_dialog.take_picked() {
-            match self.dialog_purpose {
-                DialogPurpose::Import => self.import_path(&path),
-                DialogPurpose::RoleImage => self.replace_role_image(&path),
-            }
-        }
+    fn pick_role_image(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title(self.lang.tr("选择图片", "Choose an image"))
+            .add_filter("Images", &["png", "gif", "svg", "jpg", "jpeg", "webp"])
+            .pick_file()
+        else {
+            return;
+        };
+        self.replace_role_image(&path);
     }
 
     fn handle_dropped_files(&mut self, ctx: &Context) {
@@ -1015,7 +1011,7 @@ impl PointerForgeApp {
                     .button(format!("⇩ {}", self.lang.tr("导入主题", "Import")))
                     .clicked()
                 {
-                    self.open_dialog(DialogPurpose::Import);
+                    self.pick_import_file();
                 }
                 if ui
                     .button(format!("★ {}", self.lang.tr("示例主题", "Sample")))
@@ -1048,7 +1044,7 @@ impl PointerForgeApp {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.button(self.lang.tr("导入主题", "Import theme")).clicked() {
-                            self.open_dialog(DialogPurpose::Import);
+                            self.pick_import_file();
                         }
                         if ui.button(self.lang.tr("创建示例主题", "Create sample theme")).clicked() {
                             self.create_sample();
@@ -1688,7 +1684,7 @@ impl PointerForgeApp {
         });
 
         match action {
-            Some(EditorAction::ReplaceImage) => self.open_dialog(DialogPurpose::RoleImage),
+            Some(EditorAction::ReplaceImage) => self.pick_role_image(),
             Some(EditorAction::RemoveRole) => self.remove_selected_role(),
             None => {}
         }
@@ -1715,7 +1711,7 @@ impl PointerForgeApp {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.button(format!("⇩ {}", self.lang.tr("选择文件…", "Choose file…"))).clicked() {
-                    self.open_dialog(DialogPurpose::Import);
+                    self.pick_import_file();
                 }
                 if ui.button(format!("★ {}", self.lang.tr("创建示例主题", "Create sample theme"))).clicked() {
                     self.create_sample();
@@ -1896,7 +1892,6 @@ impl eframe::App for PointerForgeApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_task(&ctx);
-        self.poll_file_dialog(&ctx);
         self.handle_dropped_files(&ctx);
         self.apply_visuals(&ctx);
 

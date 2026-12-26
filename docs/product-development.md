@@ -295,7 +295,7 @@ flowchart LR
 - **纹理缓存**：按 `(theme_id, role, size, frame_index)` 缓存 `TextureHandle`；导入/解码/缩放放在后台线程，UI 线程只上传已解码帧。
 - **动画播放**：根据帧 `delay_ms` 用 `ctx.request_repaint_after(...)` 调度重绘；暂停或窗口不可见时停止动画，避免空转。
 - **大列表**：角色列表与主题库使用 `ScrollArea::show_rows` 或分页/虚拟化，避免主题多时卡顿。
-- **文件对话框**：优先使用纯 Rust 的 `egui-file-dialog`（与 egui 0.38 兼容），保持跨平台一致外观；同时支持拖拽文件/文件夹到窗口。
+- **文件对话框**：使用 `rfd` 调用操作系统原生文件选择器（Windows 资源管理器、macOS Finder、Linux XDG Portal），符合用户对系统文件选择器的操作习惯；同时支持拖拽文件/文件夹到窗口。
 - **托盘**：Windows/macOS 使用 `tray-icon`；Linux 使用纯 Rust 的 `ksni`（StatusNotifierItem），无托盘环境自动降级为普通窗口。
 - **字体**：egui 默认字体不含中文；内置 Noto Sans SC 子集（OFL）并保留系统字体回退，确保中英文与符号显示一致。
 - **渲染后端**：默认 `wgpu`；启动失败时自动尝试 `glow`（OpenGL）并提示用户；提供 `--renderer=glow` 诊断参数。
@@ -446,7 +446,7 @@ aurora.pforge
 | macOS | `objc2`、`objc2-app-kit`、`objc2-core-graphics`、`objc2-foundation` | CGS 私有函数用 `extern "C"` 声明并隔离 |
 | Linux | `x11rb`、`zbus`、`std::process::Command` | 会话检测、D-Bus/桌面命令适配；核心格式不依赖外部命令 |
 | 托盘 | `tray-icon`（Win/macOS）、`ksni`（Linux） | Linux 用纯 Rust StatusNotifierItem，避免 libappindicator C 依赖 |
-| 文件对话框 | `egui-file-dialog` | 纯 Rust、与 egui 0.38 兼容；支持拖拽作为补充 |
+| 文件对话框 | `rfd` | 调用系统原生文件选择器（Windows 资源管理器 / macOS Finder / Linux XDG Portal）；支持拖拽作为补充 |
 | 存储 | JSON 索引 + 原子文件写入 | 主题库规模小；超过 500 套再评估 `redb`（纯 Rust） |
 | 日志/诊断 | `tracing` + `tracing-appender` | 结构化日志；诊断包脱敏 |
 | 国际化 | `rust-i18n`（或 `fluent`） | zh-CN / en-US；文案与代码分离 |
@@ -957,7 +957,7 @@ v1 默认不联网，以下指标通过**可选遥测**与用户反馈收集；�
 ## 附录 B：参考资料
 
 - egui / eframe 仓库与文档：<https://github.com/emilk/egui>
-- `egui-file-dialog`：<https://github.com/jannistpl/egui-file-dialog>
+- `rfd`（Rusty File Dialog）：<https://github.com/PolyMeilex/rfd>
 - Windows `SystemParametersInfoW`：<https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-systemparametersinfow>
 - Windows 光标方案注册表实践参考：<https://thebitguru.com/articles/programmatically-changing-windows-mouse-cursors/3>
 - Mousecape（macOS 光标管理，私有 CoreGraphics API 与 helper 机制）：<https://github.com/alexzielenski/Mousecape>
