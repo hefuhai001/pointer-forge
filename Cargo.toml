@@ -9,6 +9,7 @@ members = [
     "crates/pf-platform-linux",
     "crates/pf-platform-macos",
     "crates/pf-backends",
+    "crates/pf-cli",
 ]
 
 [workspace.package]
@@ -34,6 +35,7 @@ tempfile = "3.20"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4.5", features = ["derive"] }
+anyhow = "1.0"
 eframe = { version = "0.38.1", features = ["glow"] }
 egui-file-dialog = "0.17.0"
 winreg = "0.56"
