@@ -42,7 +42,7 @@ jobs:
         run: cargo build --release -p pf-ui -p pf-cli
       - name: Package Linux
         run: |
-          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" ./packaging/linux/package.sh
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" bash packaging/linux/package.sh
       - uses: actions/upload-artifact@v4
         with:
           name: pointerforge-linux-x64
@@ -67,7 +67,7 @@ jobs:
         run: cargo build --release -p pf-ui -p pf-cli
       - name: Package macOS
         run: |
-          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" ARCH="${{ matrix.arch }}" ./packaging/macos/bundle.sh
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" ARCH="${{ matrix.arch }}" bash packaging/macos/bundle.sh
       - uses: actions/upload-artifact@v4
         with:
           name: pointerforge-macos-${{ matrix.arch }}
