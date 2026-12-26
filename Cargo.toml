@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/pf-core",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["PointerForge contributors"]
+repository = "https://github.com/pointerforge/pointer-forge"
+rust-version = "1.95"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+sha2 = "0.10"
+directories = "6.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+gif = "0.14.2"
+resvg = { version = "0.51.0", default-features = false, features = ["raster-images"] }
+usvg = { version = "0.51.0", default-features = false, features = ["raster-images"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+tempfile = "3.20"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4.5", features = ["derive"] }
+eframe = { version = "0.38.1", features = ["glow"] }
+egui-file-dialog = "0.17.0"
+winreg = "0.56"
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
