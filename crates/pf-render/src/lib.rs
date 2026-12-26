@@ -35,9 +35,7 @@ pub fn decode_image_bytes(bytes: &[u8], extension: &str) -> Result<Vec<Frame>, R
         "png" | "jpg" | "jpeg" | "webp" => {
             let decoded = image::load_from_memory(bytes)?;
             let rgba = decoded.to_rgba8();
-            let (width, height) = rgba.dimensions();
-            let image = RgbaImage::new(width, height, rgba.into_raw())?;
-            let image = fit_within(&image, MAX_IMAGE_DIMENSION)?;
+            let image = fit_rgba_buffer(rgba)?;
             Ok(vec![Frame { image, delay_ms: 0 }])
         }
         other => Err(RenderError::Unsupported(format!(
@@ -74,7 +72,7 @@ pub fn import_image_file(path: &Path) -> Result<Theme, RenderError> {
         RoleId::Arrow,
         Role {
             variants: vec![Variant {
-                size_px: width as u16,
+                size_px: width.max(height) as u16,
                 scale: 1.0,
                 hotspot: RoleId::Arrow.default_hotspot(width, height),
                 frames,
@@ -108,9 +106,7 @@ fn decode_gif(bytes: &[u8]) -> Result<Vec<Frame>, RenderError> {
             0
         };
         let buffer = frame.into_buffer();
-        let (width, height) = buffer.dimensions();
-        let image = RgbaImage::new(width, height, buffer.into_raw())?;
-        let image = fit_within(&image, MAX_IMAGE_DIMENSION)?;
+        let image = fit_rgba_buffer(buffer)?;
         frames.push(Frame { image, delay_ms });
     }
     Ok(frames)
@@ -202,6 +198,28 @@ pub fn resize_rgba(image: &RgbaImage, width: u32, height: u32) -> Result<RgbaIma
         image::imageops::FilterType::Lanczos3,
     );
     Ok(RgbaImage::new(width, height, resized.into_raw())?)
+}
+
+fn fit_rgba_buffer(buffer: image::RgbaImage) -> Result<RgbaImage, RenderError> {
+    let (width, height) = buffer.dimensions();
+    let largest = width.max(height);
+    if largest <= MAX_IMAGE_DIMENSION {
+        return Ok(RgbaImage::new(width, height, buffer.into_raw())?);
+    }
+    let scale = MAX_IMAGE_DIMENSION as f32 / largest as f32;
+    let target_width = ((width as f32 * scale).round() as u32).max(1);
+    let target_height = ((height as f32 * scale).round() as u32).max(1);
+    let resized = image::imageops::resize(
+        &buffer,
+        target_width,
+        target_height,
+        image::imageops::FilterType::Lanczos3,
+    );
+    Ok(RgbaImage::new(
+        target_width,
+        target_height,
+        resized.into_raw(),
+    )?)
 }
 
 pub fn fit_within(image: &RgbaImage, max_dimension: u32) -> Result<RgbaImage, RenderError> {
@@ -420,6 +438,20 @@ mod tests {
             .map(|variant| variant.size_px)
             .collect();
         assert_eq!(sizes, vec![24, 32, 48, 64, 96]);
+    }
+
+    #[test]
+    fn imports_large_image_by_downscaling() {
+        let dir = tempfile::tempdir().unwrap();
+        let png_path = dir.path().join("large.png");
+        let image = image::RgbaImage::from_pixel(660, 829, image::Rgba([10, 20, 30, 255]));
+        image.save(&png_path).unwrap();
+        let theme = import_image_file(&png_path).unwrap();
+        let variant = &theme.roles[&RoleId::Arrow].variants[0];
+        assert_eq!(variant.size_px, 512);
+        assert_eq!(variant.frames[0].image.width, 408);
+        assert_eq!(variant.frames[0].image.height, 512);
+        assert_eq!(variant.frames[0].image.pixel(0, 0), [10, 20, 30, 255]);
     }
 
     #[test]
