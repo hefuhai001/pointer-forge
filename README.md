@@ -89,6 +89,24 @@ cargo run -p pf-cli -- path
 
 全局选项：`--data-dir <DIR>` 覆盖数据目录，`--json` 输出机器可读 JSON。
 
+## 打包与分发
+
+仓库提供三平台打包脚本与 GitHub Actions 工作流：
+
+- **Windows**
+  - 安装版：`dist/PointerForge-0.1.0-windows-x64-setup.exe`（NSIS，按当前用户安装到 `%LOCALAPPDATA%\Programs\PointerForge`，创建开始菜单 / 桌面快捷方式与卸载项）
+  - 免安装版：`dist/PointerForge-0.1.0-windows-x64-portable.zip`（解压后直接运行 `pointerforge.exe`）
+  - 重新打包：`powershell -ExecutionPolicy Bypass -File packaging/windows/package.ps1`（需要 NSIS `makensis`）
+- **Linux**
+  - `dist/PointerForge-0.1.0-linux-x64.tar.gz` 与 `dist/PointerForge-0.1.0-linux-x64.deb`
+  - 重新打包：`VERSION=0.1.0 ./packaging/linux/package.sh`（需要 `dpkg-deb`）
+- **macOS**
+  - 在 macOS 上运行 `VERSION=0.1.0 ./packaging/macos/bundle.sh` 生成 `PointerForge.app`、`.zip` 与 `.dmg`（需要 `sips`、`iconutil`、`codesign`、`ditto`、`hdiutil`）
+  - 当前 Windows 开发机无法交叉编译 macOS 应用，因此 macOS 产物需在 Mac 或 GitHub Actions 的 macOS runner 上生成。
+- **CI**：`.github/workflows/release.yml` 在推送 `v*` 标签或手动触发时构建三平台产物并上传；标签构建还会创建 GitHub Release。
+
+> 说明：Windows 发布版使用 GUI 子系统，不会弹出黑色命令行窗口；调试版保留控制台以便查看日志。
+
 ## 平台支持矩阵
 
 | 平台 | 支持级别 | 状态 | 说明 |

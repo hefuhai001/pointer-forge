@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=PointerForge
+Name[zh_CN]=指针工坊
+Comment=Cursor theme studio
+Comment[zh_CN]=鼠标指针主题定制工具
+Exec=pointerforge
+Icon=pointerforge
+Terminal=false
+Categories=Graphics;Utility;
+StartupWMClass=pointerforge
