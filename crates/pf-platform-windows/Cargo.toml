@@ -1,0 +1,23 @@
+[package]
+name = "pf-platform-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Windows cursor scheme backend for PointerForge"
+
+[dependencies]
+pf-core = { path = "../pf-core" }
+pf-platform = { path = "../pf-platform" }
+pf-format = { path = "../pf-format" }
+pf-render = { path = "../pf-render" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+winreg.workspace = true
+windows-sys.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

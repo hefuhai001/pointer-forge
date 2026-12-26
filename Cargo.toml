@@ -4,6 +4,8 @@ members = [
     "crates/pf-core",
     "crates/pf-format",
     "crates/pf-render",
+    "crates/pf-platform",
+    "crates/pf-platform-windows",
 ]
 
 [workspace.package]
