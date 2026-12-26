@@ -106,9 +106,10 @@ pub struct PointerForgeApp {
 }
 
 impl PointerForgeApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, paths: Option<AppPaths>) -> Self {
         setup_fonts(&cc.egui_ctx);
-        let paths = AppPaths::discover().unwrap_or_else(|_| AppPaths::at("."));
+        let paths =
+            paths.unwrap_or_else(|| AppPaths::discover().unwrap_or_else(|_| AppPaths::at(".")));
         let _ = paths.ensure();
         let store = ThemeStore::open(paths.clone()).expect("open theme store");
         let backend = detect_backend(paths.clone());
@@ -1017,7 +1018,7 @@ impl PointerForgeApp {
                     self.open_dialog(DialogPurpose::Import);
                 }
                 if ui
-                    .button(format!("✦ {}", self.lang.tr("示例主题", "Sample")))
+                    .button(format!("★ {}", self.lang.tr("示例主题", "Sample")))
                     .clicked()
                 {
                     self.create_sample();
@@ -1032,7 +1033,7 @@ impl PointerForgeApp {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(24.0);
-                    ui.label(RichText::new("◈").size(42.0).color(ACCENT));
+                    ui.label(RichText::new("◆").size(42.0).color(ACCENT));
                     ui.label(
                         RichText::new(self.lang.tr("主题库还是空的", "Your library is empty"))
                             .strong()
@@ -1716,7 +1717,7 @@ impl PointerForgeApp {
                 if ui.button(format!("⇩ {}", self.lang.tr("选择文件…", "Choose file…"))).clicked() {
                     self.open_dialog(DialogPurpose::Import);
                 }
-                if ui.button(format!("✦ {}", self.lang.tr("创建示例主题", "Create sample theme"))).clicked() {
+                if ui.button(format!("★ {}", self.lang.tr("创建示例主题", "Create sample theme"))).clicked() {
                     self.create_sample();
                 }
             });
