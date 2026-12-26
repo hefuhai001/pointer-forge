@@ -14,7 +14,8 @@ use pf_core::{AppPaths, RoleId, Theme, ThemeSummary};
 use pf_format::ThemeStore;
 use pf_platform::{
     ApplyOptions, ApplyOutcome, BackendCapability, PendingApply, SupportLevel, SystemSnapshot,
-    apply_theme, list_backups, now_unix_millis, pending_apply, restore_latest,
+    apply_theme, baseline_path, list_backups, now_unix_millis, pending_apply, restore_baseline,
+    restore_latest,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -51,14 +52,18 @@ struct StatusMessage {
 #[derive(Clone, Debug)]
 enum ConfirmAction {
     DeleteTheme { id: String, name: String },
-    RestoreBackup,
+    RestoreDefault,
+    RestoreLatest,
     RemoveRole { role: RoleId },
     LeaveEditor,
 }
 
 enum TaskResult {
     Apply(Result<ApplyOutcome, String>),
-    Restore(Result<SystemSnapshot, String>),
+    Restore {
+        result: Result<SystemSnapshot, String>,
+        default: bool,
+    },
 }
 
 struct EditorState {
@@ -321,11 +326,18 @@ impl PointerForgeApp {
         }
     }
 
-    fn request_restore(&mut self) {
+    fn request_restore_default(&mut self) {
         if self.busy.is_some() {
             return;
         }
-        self.confirm = Some(ConfirmAction::RestoreBackup);
+        self.confirm = Some(ConfirmAction::RestoreDefault);
+    }
+
+    fn request_restore_latest(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.confirm = Some(ConfirmAction::RestoreLatest);
     }
 
     fn save_settings(&self) {
@@ -349,6 +361,10 @@ impl PointerForgeApp {
         list_backups(&self.paths)
             .map(|backups| !backups.is_empty())
             .unwrap_or(false)
+    }
+
+    fn has_baseline(&self) -> bool {
+        baseline_path(&self.paths).is_file()
     }
 
     fn can_apply(&self) -> bool {
@@ -470,19 +486,29 @@ impl PointerForgeApp {
                     format!("{}: {err}", self.lang.tr("应用失败", "Apply failed")),
                 );
             }
-            TaskResult::Restore(Ok(_snapshot)) => {
+            TaskResult::Restore {
+                result: Ok(_snapshot),
+                default,
+            } => {
                 self.active_theme_id = None;
                 clear_active_theme(&self.paths);
                 self.pending = None;
-                self.set_status(
-                    StatusKind::Success,
+                let message = if default {
                     self.lang.tr(
-                        "已恢复应用前的系统光标设置。",
+                        "已恢复系统默认光标。",
+                        "Restored the system default cursors.",
+                    )
+                } else {
+                    self.lang.tr(
+                        "已恢复最近一次应用前的系统光标设置。",
                         "Restored the pre-apply cursor settings.",
-                    ),
-                );
+                    )
+                };
+                self.set_status(StatusKind::Success, message);
             }
-            TaskResult::Restore(Err(err)) => {
+            TaskResult::Restore {
+                result: Err(err), ..
+            } => {
                 self.pending = pending_apply(&self.paths).ok().flatten();
                 self.set_status(
                     StatusKind::Error,
@@ -526,7 +552,7 @@ impl PointerForgeApp {
         });
     }
 
-    fn start_restore(&mut self) {
+    fn start_restore(&mut self, default: bool) {
         if self.busy.is_some() {
             return;
         }
@@ -534,15 +560,25 @@ impl PointerForgeApp {
         let (tx, rx) = mpsc::channel();
         self.task_rx = Some(rx);
         self.busy = Some(
-            self.lang
-                .tr("正在恢复应用前的设置…", "Restoring pre-apply settings…")
-                .to_string(),
+            if default {
+                self.lang
+                    .tr("正在恢复系统默认光标…", "Restoring default cursors…")
+            } else {
+                self.lang
+                    .tr("正在恢复最近备份…", "Restoring latest backup…")
+            }
+            .to_string(),
         );
         self.status = None;
         std::thread::spawn(move || {
             let backend = detect_backend(paths.clone());
-            let result = restore_latest(backend.as_ref(), &paths).map_err(|err| format!("{err:#}"));
-            let _ = tx.send(TaskResult::Restore(result));
+            let result = if default {
+                restore_baseline(backend.as_ref(), &paths)
+            } else {
+                restore_latest(backend.as_ref(), &paths)
+            }
+            .map_err(|err| format!("{err:#}"));
+            let _ = tx.send(TaskResult::Restore { result, default });
         });
     }
 
@@ -952,7 +988,9 @@ impl PointerForgeApp {
                             toggle_theme = true;
                         }
                         let can_restore = self.busy.is_none()
-                            && (self.active_theme_id.is_some() || self.has_backups());
+                            && (self.active_theme_id.is_some()
+                                || self.has_baseline()
+                                || self.has_backups());
                         if icon_button(
                             ui,
                             &icons,
@@ -962,8 +1000,8 @@ impl PointerForgeApp {
                             can_restore,
                         )
                         .on_hover_text(self.lang.tr(
-                            "恢复最近一次应用前的系统光标设置",
-                            "Restore the most recent pre-apply cursor settings",
+                            "恢复系统默认光标（首次应用前的状态）",
+                            "Restore system default cursors (state before first apply)",
                         ))
                         .clicked()
                         {
@@ -984,7 +1022,7 @@ impl PointerForgeApp {
             self.save_settings();
         }
         if restore {
-            self.request_restore();
+            self.request_restore_default();
         }
     }
 
@@ -1160,7 +1198,7 @@ impl PointerForgeApp {
             });
         ui.add_space(8.0);
         if restore {
-            self.request_restore();
+            self.request_restore_latest();
         }
     }
 
@@ -1257,9 +1295,23 @@ impl PointerForgeApp {
                 true,
                 false,
             ),
-            ConfirmAction::RestoreBackup => (
+            ConfirmAction::RestoreDefault => (
                 self.lang
-                    .tr("恢复系统光标？", "Restore system cursor?")
+                    .tr("恢复系统默认光标？", "Restore default cursors?")
+                    .to_string(),
+                self.lang
+                    .tr(
+                        "将恢复到首次应用 PointerForge 之前的系统光标设置（默认样式）。",
+                        "This restores the cursor settings from before PointerForge was first applied (system default).",
+                    )
+                    .to_string(),
+                self.lang.tr("恢复默认", "Restore default").to_string(),
+                false,
+                false,
+            ),
+            ConfirmAction::RestoreLatest => (
+                self.lang
+                    .tr("恢复最近备份？", "Restore latest backup?")
                     .to_string(),
                 self.lang
                     .tr(
@@ -1381,7 +1433,8 @@ impl PointerForgeApp {
                 self.confirm = None;
                 match action {
                     ConfirmAction::DeleteTheme { id, .. } => self.delete_theme_now(&id),
-                    ConfirmAction::RestoreBackup => self.start_restore(),
+                    ConfirmAction::RestoreDefault => self.start_restore(true),
+                    ConfirmAction::RestoreLatest => self.start_restore(false),
                     ConfirmAction::RemoveRole { .. } => self.remove_selected_role(),
                     ConfirmAction::LeaveEditor => self.discard_editor_changes(),
                 }
@@ -2635,7 +2688,7 @@ impl PointerForgeApp {
             open_path(self.paths.root());
         }
         if restore {
-            self.request_restore();
+            self.request_restore_latest();
         }
     }
 }

@@ -12,8 +12,13 @@ pub use backend::{
     ApplyOptions, ApplyReport, BackendCapability, CheckResult, CursorBackend, PlatformKind,
     SupportLevel, SystemSnapshot, VerifyReport, now_unix, now_unix_millis,
 };
-pub use backup::{list_backups, load_latest_backup, save_backup};
+pub use backup::{
+    baseline_path, ensure_baseline, list_backups, load_baseline, load_latest_backup,
+    load_oldest_backup, save_backup, save_baseline,
+};
 pub use error::BackendError;
 pub use export_only::ExportOnlyBackend;
 pub use journal::{PendingApply, clear_journal, read_journal, write_journal};
-pub use service::{ApplyOutcome, apply_theme, pending_apply, restore_latest, restore_snapshot};
+pub use service::{
+    ApplyOutcome, apply_theme, pending_apply, restore_baseline, restore_latest, restore_snapshot,
+};

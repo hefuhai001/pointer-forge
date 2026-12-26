@@ -1,7 +1,9 @@
 use crate::backend::{
     ApplyOptions, ApplyReport, CursorBackend, SupportLevel, SystemSnapshot, VerifyReport,
 };
-use crate::backup::{load_latest_backup, save_backup};
+use crate::backup::{
+    ensure_baseline, load_baseline, load_latest_backup, load_oldest_backup, save_backup,
+};
 use crate::error::BackendError;
 use crate::journal::{PendingApply, clear_journal, read_journal, write_journal};
 use pf_core::{AppPaths, Theme};
@@ -34,6 +36,7 @@ pub fn apply_theme(
         .map_err(|err| BackendError::InvalidTheme(err.to_string()))?;
 
     let snapshot = backend.snapshot()?;
+    ensure_baseline(paths, &snapshot)?;
     let backup_path = save_backup(paths, &snapshot)?;
     let pending = PendingApply::new(
         theme.id.clone(),
@@ -91,6 +94,20 @@ pub fn restore_latest(
     Ok(snapshot)
 }
 
+/// Restore the cursor settings from before PointerForge was first applied.
+pub fn restore_baseline(
+    backend: &dyn CursorBackend,
+    paths: &AppPaths,
+) -> Result<SystemSnapshot, BackendError> {
+    let snapshot = match load_baseline(paths)? {
+        Some(snapshot) => snapshot,
+        None => load_oldest_backup(paths)?
+            .ok_or_else(|| BackendError::Other("no baseline snapshot is available".into()))?,
+    };
+    restore_snapshot(backend, paths, &snapshot)?;
+    Ok(snapshot)
+}
+
 pub fn pending_apply(paths: &AppPaths) -> Result<Option<PendingApply>, BackendError> {
     read_journal(paths)
 }
@@ -105,12 +122,13 @@ mod tests {
     use crate::backend::{BackendCapability, PlatformKind, SupportLevel, VerifyReport, now_unix};
     use pf_core::{AppPaths, Frame, RgbaImage, RoleId, Variant};
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     struct MockBackend {
         fail_apply: AtomicBool,
         fail_verify: AtomicBool,
         restored: Mutex<bool>,
+        snapshot_seq: AtomicUsize,
     }
 
     impl MockBackend {
@@ -119,6 +137,7 @@ mod tests {
                 fail_apply: AtomicBool::new(false),
                 fail_verify: AtomicBool::new(false),
                 restored: Mutex::new(false),
+                snapshot_seq: AtomicUsize::new(0),
             }
         }
     }
@@ -139,9 +158,10 @@ mod tests {
         }
 
         fn snapshot(&self) -> Result<SystemSnapshot, BackendError> {
+            let seq = self.snapshot_seq.fetch_add(1, Ordering::SeqCst);
             Ok(SystemSnapshot::new(
                 PlatformKind::Unknown,
-                serde_json::json!({ "original": true }),
+                serde_json::json!({ "original": true, "seq": seq }),
             ))
         }
 
@@ -248,5 +268,30 @@ mod tests {
         let snapshot = restore_latest(&backend, &paths).unwrap();
         assert_eq!(snapshot.data["original"], true);
         assert!(*backend.restored.lock().unwrap());
+    }
+
+    #[test]
+    fn restore_baseline_uses_first_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::at(dir.path());
+        let backend = MockBackend::new();
+        apply_theme(&backend, &paths, &theme(), &ApplyOptions::default()).unwrap();
+        apply_theme(&backend, &paths, &theme(), &ApplyOptions::default()).unwrap();
+        let latest = restore_latest(&backend, &paths).unwrap();
+        assert_eq!(latest.data["seq"], 1);
+        let baseline = restore_baseline(&backend, &paths).unwrap();
+        assert_eq!(baseline.data["seq"], 0);
+    }
+
+    #[test]
+    fn restore_baseline_falls_back_to_oldest_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::at(dir.path());
+        let backend = MockBackend::new();
+        apply_theme(&backend, &paths, &theme(), &ApplyOptions::default()).unwrap();
+        apply_theme(&backend, &paths, &theme(), &ApplyOptions::default()).unwrap();
+        std::fs::remove_file(crate::backup::baseline_path(&paths)).unwrap();
+        let baseline = restore_baseline(&backend, &paths).unwrap();
+        assert_eq!(baseline.data["seq"], 0);
     }
 }
