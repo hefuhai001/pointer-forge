@@ -118,7 +118,9 @@ pub fn icon_label_button(
     enabled: bool,
 ) -> Response {
     let font = FontId::proportional(13.0);
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, p.text);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font, Color32::PLACEHOLDER);
     let icon_size = 15.0;
     let gap = if label.is_empty() { 0.0 } else { 6.0 };
     let pad_x = if label.is_empty() { 8.0 } else { 12.0 };
@@ -290,7 +292,7 @@ pub fn segmented<T: PartialEq + Copy>(
                     let galley = ui.painter().layout_no_wrap(
                         (*label).to_string(),
                         FontId::proportional(12.0),
-                        p.text,
+                        Color32::PLACEHOLDER,
                     );
                     let width = galley.size().x + 16.0;
                     let (rect, response) =
