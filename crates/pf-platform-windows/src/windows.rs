@@ -436,8 +436,9 @@ impl CursorBackend for WindowsBackend {
             },
         }
 
-        notify_system_cursors()?;
-        self.verify_restored(&snapshot)
+        let notify_result = notify_system_cursors();
+        self.verify_restored(&snapshot)?;
+        notify_result
     }
 }
 
@@ -594,18 +595,12 @@ fn u32_to_reg_type(vtype: u32) -> RegType {
 
 fn notify_system_cursors() -> Result<(), BackendError> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        HWND_BROADCAST, SMTO_ABORTIFHUNG, SPI_SETCURSORS, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE,
-        SendMessageTimeoutW, SystemParametersInfoW, WM_SETTINGCHANGE,
+        HWND_BROADCAST, SMTO_ABORTIFHUNG, SPI_SETCURSORS, SPIF_SENDCHANGE, SendMessageTimeoutW,
+        SystemParametersInfoW, WM_SETTINGCHANGE,
     };
 
-    let ok = unsafe {
-        SystemParametersInfoW(
-            SPI_SETCURSORS,
-            0,
-            std::ptr::null_mut(),
-            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
-        )
-    };
+    let ok =
+        unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, std::ptr::null_mut(), SPIF_SENDCHANGE) };
     if ok == 0 {
         return Err(BackendError::Platform(format!(
             "SystemParametersInfoW(SPI_SETCURSORS) failed: {}",
