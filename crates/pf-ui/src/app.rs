@@ -27,7 +27,13 @@ use std::time::{Duration, Instant};
 
 const BUILTINS_VERSION: &str = "1";
 
-const AI_STYLE_CHIPS: [(&str, &str, &str, &str); 6] = [
+const AI_STYLE_CHIPS: [(&str, &str, &str, &str); 7] = [
+    (
+        "角色",
+        "Character",
+        "把参考图中的卡通角色放在大箭头上，做成有表情的鼠标指针",
+        "put the reference character on top of a large arrow as an expressive cursor",
+    ),
     (
         "可爱",
         "Cute",
@@ -180,6 +186,7 @@ pub struct PointerForgeApp {
     ai_references: Vec<AiReference>,
     ai_error: Option<String>,
     ai_show_key: bool,
+    ai_bold: bool,
 }
 
 impl PointerForgeApp {
@@ -255,6 +262,7 @@ impl PointerForgeApp {
             ai_references: Vec::new(),
             ai_error: None,
             ai_show_key: false,
+            ai_bold: true,
         };
         if app.pending.is_some() {
             app.set_status(
@@ -543,6 +551,7 @@ impl PointerForgeApp {
             return;
         }
         let config = self.ai_config.clone();
+        let bold = self.ai_bold;
         let references: Vec<PreparedImage> = self
             .ai_references
             .iter()
@@ -558,7 +567,7 @@ impl PointerForgeApp {
         self.ai_error = None;
         self.status = None;
         std::thread::spawn(move || {
-            let result = pf_ai::generate_theme(&config, &prompt, &references)
+            let result = pf_ai::generate_theme(&config, &prompt, &references, bold)
                 .map_err(|err| format!("{err:#}"));
             let _ = tx.send(TaskResult::AiGenerate(result));
         });
@@ -2985,6 +2994,16 @@ impl PointerForgeApp {
                             }
                         }
                     });
+                    ui.add_space(6.0);
+                    ui.checkbox(
+                        &mut self.ai_bold,
+                        self.lang
+                            .tr("大胆创意（角色 + 大箭头）", "Bold & playful (character + big arrow)"),
+                    )
+                    .on_hover_text(self.lang.tr(
+                        "让 AI 把参考角色画在箭头上，使用更大的轮廓和更有表现力的造型。",
+                        "Ask the AI to put the reference character on a larger, more expressive arrow.",
+                    ));
                 });
                 ui.add_space(10.0);
                 let can_generate = self.busy.is_none()

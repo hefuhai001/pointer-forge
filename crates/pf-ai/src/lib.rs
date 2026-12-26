@@ -17,7 +17,7 @@ const MAX_AI_FRAMES: usize = 12;
 const GENERATION_TIMEOUT_SECS: u64 = 180;
 const TEST_TIMEOUT_SECS: u64 = 30;
 
-const SYSTEM_PROMPT: &str = r##"You are PointerForge's cursor designer. Create a cohesive, original mouse cursor theme as SVG artwork.
+const SYSTEM_PROMPT: &str = r##"You are PointerForge's cursor designer. Create a bold, playful, original mouse cursor theme as SVG artwork. Think of each cursor as a tiny illustration, not a generic system arrow.
 
 Return ONLY a JSON object (no markdown, no prose) with this exact shape:
 {
@@ -33,12 +33,15 @@ Return ONLY a JSON object (no markdown, no prose) with this exact shape:
   }
 }
 
-Rules:
+Design rules:
 - Every SVG must be self-contained, 32x32 viewBox, with no external images, fonts, scripts, filters, or CSS animations.
-- Use bold shapes and strong contrast so the cursor stays readable at 32px on both light and dark backgrounds.
-- The arrow must point up-left with its tip near (3,2). The link cursor is a pointing hand. The text cursor is an I-beam. The busy cursor must have 4 frames that form a smooth loop.
-- Keep the theme visually consistent with the reference image(s) and the user's description.
-- Do not copy copyrighted characters, logos, or existing cursor packs; create an original design inspired by the reference.
+- Use the full 32x32 canvas. Make the main silhouette large (roughly 70-90% of the canvas) and readable at 32px on both light and dark backgrounds.
+- Do NOT just draw a plain arrow. The arrow cursor must be a bold, custom pointer that incorporates the theme: for example, a large arrow with the character/mascot perched on top, riding it, peeking over it, or forming part of the arrow. The pointer tip should stay near (3,2), but the character may extend above or beside the arrow.
+- If reference images contain a character, mascot, or object, recreate a simplified, cursor-friendly version of it and make it a visible part of the cursor design (on top of the arrow, as the hand, in the busy animation, etc.).
+- Give every role its own personality: the text cursor can be an I-beam with the character holding it; the link cursor can be a character paw, glove, or hand; the busy cursor is a 4-frame loop of the character spinning, bouncing, running, or waving; precision is a themed crosshair; unavailable is a themed "no" sign.
+- Use bold shapes, thick outlines, expressive colors, and strong contrast. Avoid thin lines, tiny details, and generic flat arrows.
+- Keep the theme cohesive: same palette, outline weight, and character across all roles.
+- Do not include unrelated third-party logos or copyrighted characters; focus on the user's reference and description.
 - Output valid JSON only."##;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -183,6 +186,7 @@ pub fn generate_theme(
     config: &AiConfig,
     prompt: &str,
     references: &[PreparedImage],
+    bold: bool,
 ) -> Result<Theme, AiError> {
     if !config.is_configured() {
         return Err(AiError::Config(
@@ -195,7 +199,7 @@ pub fn generate_theme(
             "describe the style or add a reference image".into(),
         ));
     }
-    let user_text = build_user_prompt(prompt, references.len());
+    let user_text = build_user_prompt(prompt, references.len(), bold);
     let content = if references.is_empty() {
         serde_json::Value::String(user_text)
     } else {
@@ -302,7 +306,7 @@ fn build_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, AiError>
         .map_err(|err| AiError::Http(err.to_string()))
 }
 
-fn build_user_prompt(prompt: &str, reference_count: usize) -> String {
+fn build_user_prompt(prompt: &str, reference_count: usize, bold: bool) -> String {
     let mut text = String::new();
     if prompt.is_empty() {
         text.push_str(
@@ -314,8 +318,13 @@ fn build_user_prompt(prompt: &str, reference_count: usize) -> String {
     }
     if reference_count > 0 {
         text.push_str(&format!(
-            "\n\n{reference_count} reference image(s) are attached. Use their palette, mood, shapes, and details as inspiration, but do not copy any copyrighted character or logo."
+            "\n\n{reference_count} reference image(s) are attached. Use their palette, mood, shapes, and details as inspiration. If they contain a character or mascot, include a simplified version of it in the cursor design."
         ));
+    }
+    if bold {
+        text.push_str(
+            "\n\nBe bold and playful: make each cursor a tiny illustration, not a generic system arrow. Use a large, custom arrow with the reference character/mascot perched on top, riding it, or integrated into the shape. Give every role its own character moment.",
+        );
     }
     text
 }
