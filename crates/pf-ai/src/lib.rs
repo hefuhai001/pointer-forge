@@ -17,7 +17,7 @@ const MAX_AI_FRAMES: usize = 12;
 const GENERATION_TIMEOUT_SECS: u64 = 180;
 const TEST_TIMEOUT_SECS: u64 = 30;
 
-const SYSTEM_PROMPT: &str = r##"You are PointerForge's cursor designer. Create a bold, playful, original mouse cursor theme as SVG artwork. Think of each cursor as a tiny illustration, not a generic system arrow.
+const SYSTEM_PROMPT: &str = r##"You are PointerForge's cursor designer. Create a bold, playful, anime-inspired original mouse cursor theme as SVG artwork. Think of each cursor as a tiny chibi illustration, not a generic system arrow.
 
 Return ONLY a JSON object (no markdown, no prose) with this exact shape:
 {
@@ -35,11 +35,14 @@ Return ONLY a JSON object (no markdown, no prose) with this exact shape:
 
 Design rules:
 - Every SVG must be self-contained, 32x32 viewBox, with no external images, fonts, scripts, filters, or CSS animations.
-- Use the full 32x32 canvas. Make the main silhouette large (roughly 70-90% of the canvas) and readable at 32px on both light and dark backgrounds.
-- Do NOT just draw a plain arrow. The arrow cursor must be a bold, custom pointer that incorporates the theme: for example, a large arrow with the character/mascot perched on top, riding it, peeking over it, or forming part of the arrow. The pointer tip should stay near (3,2), but the character may extend above or beside the arrow.
-- If reference images contain a character, mascot, or object, recreate a simplified, cursor-friendly version of it and make it a visible part of the cursor design (on top of the arrow, as the hand, in the busy animation, etc.).
-- Give every role its own personality: the text cursor can be an I-beam with the character holding it; the link cursor can be a character paw, glove, or hand; the busy cursor is a 4-frame loop of the character spinning, bouncing, running, or waving; precision is a themed crosshair; unavailable is a themed "no" sign.
-- Use bold shapes, thick outlines, expressive colors, and strong contrast. Avoid thin lines, tiny details, and generic flat arrows.
+- Use the full 32x32 canvas. Make the main silhouette large (roughly 75-95% of the canvas) and readable at 32px on both light and dark backgrounds.
+- ARROW GEOMETRY: start from this clean classic arrow silhouette and keep its straight edges, sharp tip, and proportions clean (you may scale or translate it, but do not warp it or make it wobbly):
+  M3 2 L3 25 L9.5 19.5 L14 29 L18 27 L13.5 18 L22 18 Z
+  The pointer tip must stay near (3,2). Do not replace the arrow with an abstract or distorted shape.
+- ANIME CHARACTER: place a cute chibi/anime character (the uploaded reference character if provided) directly ON TOP of the arrow, with its head above the arrow's top edge and its paws/hands resting on the arrow, like a mascot riding the pointer. Do not place the character only in a corner or beside the arrow. Give it big sparkling eyes with highlights, blush, a small mouth, ears/hair/accessories, and a tail/ribbon that can curl around the arrow. The character should be large and clearly visible, not a tiny smiley dot.
+- If reference images contain a character, mascot, or object, recreate a simplified chibi version and make it the star of the cursor design.
+- Give every role its own personality: the text cursor can be an I-beam with the character holding or peeking over it; the link cursor can be a character paw, glove, or hand; the busy cursor is a 4-frame loop of the character spinning, bouncing, or waving; precision is a themed crosshair with the character; unavailable is a themed "no" sign with a character expression.
+- Use bold shapes, thick clean outlines, vibrant colors, soft shading, and strong contrast. Avoid thin lines, tiny details, generic flat arrows, and wobbly geometry.
 - Keep the theme cohesive: same palette, outline weight, and character across all roles.
 - Do not include unrelated third-party logos or copyrighted characters; focus on the user's reference and description.
 - Output valid JSON only."##;
@@ -323,7 +326,7 @@ fn build_user_prompt(prompt: &str, reference_count: usize, bold: bool) -> String
     }
     if bold {
         text.push_str(
-            "\n\nBe bold and playful: make each cursor a tiny illustration, not a generic system arrow. Use a large, custom arrow with the reference character/mascot perched on top, riding it, or integrated into the shape. Give every role its own character moment.",
+            "\n\nBe bold and anime-inspired: make each cursor a tiny chibi illustration, not a generic system arrow. Use a clean, large classic arrow with the reference character/mascot perched directly on top of the arrow (head above the arrow's top edge, paws resting on the arrow), not just beside it. Give the character big sparkling eyes, blush, and expressive details, and give every role its own character moment.",
         );
     }
     text

@@ -27,7 +27,19 @@ use std::time::{Duration, Instant};
 
 const BUILTINS_VERSION: &str = "1";
 
-const AI_STYLE_CHIPS: [(&str, &str, &str, &str); 7] = [
+const AI_STYLE_CHIPS: [(&str, &str, &str, &str); 9] = [
+    (
+        "二次元",
+        "Anime",
+        "二次元动漫风格，大眼睛、腮红、可爱表情、干净粗描边",
+        "anime style, big sparkling eyes, blush, cute expression, clean thick outlines",
+    ),
+    (
+        "趴箭头",
+        "On arrow",
+        "角色趴在箭头正上方，头部在箭头上方居中，爪子搭在箭头上",
+        "character perched directly on top of the arrow, head centered above the arrow, paws resting on the arrow",
+    ),
     (
         "角色",
         "Character",
