@@ -8,6 +8,7 @@ description = "Cursor file formats and theme package storage for PointerForge"
 
 [dependencies]
 pf-core = { path = "../pf-core" }
+pf-render = { path = "../pf-render" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

@@ -48,9 +48,14 @@ pub fn import_path(path: &Path) -> Result<ImportResult, FormatError> {
         }
         "cur" | "ani" => import_cur_ani_files(&[path.to_path_buf()]),
         "zip" => import_zip(path),
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" => Err(FormatError::Unsupported(
-            "image import is provided by pf-render; use import_image_file".into(),
-        )),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" => {
+            let theme = pf_render::import_image_file(path)
+                .map_err(|err| FormatError::Other(err.to_string()))?;
+            Ok(ImportResult {
+                theme,
+                warnings: Vec::new(),
+            })
+        }
         other => Err(FormatError::Unsupported(format!(
             "unsupported file extension '{other}'"
         ))),
