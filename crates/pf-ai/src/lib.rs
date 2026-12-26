@@ -163,27 +163,10 @@ pub fn test_connection(config: &AiConfig) -> Result<String, AiError> {
         ));
     }
     let client = build_client(TEST_TIMEOUT_SECS)?;
-    let body = serde_json::json!({
-        "model": config.model.trim(),
-        "messages": [{"role": "user", "content": "ping"}],
-        "max_tokens": 8,
-        "temperature": 0.0
-    });
-    let response = client
-        .post(config.chat_endpoint())
-        .bearer_auth(config.api_key.trim())
-        .json(&body)
-        .send()
-        .map_err(|err| AiError::Http(err.to_string()))?;
-    let status = response.status();
-    let text = response
-        .text()
-        .map_err(|err| AiError::Http(err.to_string()))?;
-    if !status.is_success() {
-        return Err(AiError::Api(api_error_message(status.as_u16(), &text)));
-    }
-    let value: serde_json::Value =
-        serde_json::from_str(&text).map_err(|err| AiError::Parse(err.to_string()))?;
+    let messages = serde_json::json!([
+        {"role": "user", "content": "Return a JSON object like {\"ok\": true} and nothing else."}
+    ]);
+    let value = send_chat_completion(&client, config, &messages, 32, 0.0)?;
     if value.get("choices").is_none() {
         return Err(AiError::Parse(
             "response did not contain a choices array".into(),
@@ -225,34 +208,91 @@ pub fn generate_theme(
         }
         serde_json::Value::Array(parts)
     };
-    let body = serde_json::json!({
-        "model": config.model.trim(),
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": content}
-        ],
-        "temperature": 0.7,
-        "max_tokens": 4096
-    });
+    let messages = serde_json::json!([
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": content}
+    ]);
     let client = build_client(GENERATION_TIMEOUT_SECS)?;
-    let response = client
-        .post(config.chat_endpoint())
-        .bearer_auth(config.api_key.trim())
-        .json(&body)
-        .send()
-        .map_err(|err| AiError::Http(err.to_string()))?;
-    let status = response.status();
-    let text = response
-        .text()
-        .map_err(|err| AiError::Http(err.to_string()))?;
-    if !status.is_success() {
-        return Err(AiError::Api(api_error_message(status.as_u16(), &text)));
-    }
-    let value: serde_json::Value =
-        serde_json::from_str(&text).map_err(|err| AiError::Parse(err.to_string()))?;
+    let value = send_chat_completion(&client, config, &messages, 8192, 0.7)?;
     let content = extract_content(&value)?;
-    let json = extract_json_object(&content)?;
+    let finish_reason = value
+        .pointer("/choices/0/finish_reason")
+        .and_then(|reason| reason.as_str())
+        .unwrap_or("unknown");
+    let json = extract_json_object(&content).map_err(|err| match err {
+        AiError::Parse(message) => {
+            AiError::Parse(format!("{message} (finish_reason: {finish_reason})"))
+        }
+        other => other,
+    })?;
     theme_from_json(json)
+}
+
+fn send_chat_completion(
+    client: &reqwest::blocking::Client,
+    config: &AiConfig,
+    messages: &serde_json::Value,
+    max_tokens: u32,
+    temperature: f64,
+) -> Result<serde_json::Value, AiError> {
+    let base = serde_json::json!({
+        "model": config.model.trim(),
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens
+    });
+    let mut variants = Vec::new();
+    let mut both = base.clone();
+    both["enable_thinking"] = serde_json::Value::Bool(false);
+    both["response_format"] = serde_json::json!({"type": "json_object"});
+    variants.push(both);
+    let mut thinking = base.clone();
+    thinking["enable_thinking"] = serde_json::Value::Bool(false);
+    variants.push(thinking);
+    variants.push(base);
+    let mut last_error = None;
+    for (index, body) in variants.iter().enumerate() {
+        let response = client
+            .post(config.chat_endpoint())
+            .bearer_auth(config.api_key.trim())
+            .json(body)
+            .send()
+            .map_err(|err| AiError::Http(err.to_string()))?;
+        let status = response.status();
+        let text = response
+            .text()
+            .map_err(|err| AiError::Http(err.to_string()))?;
+        if status.is_success() {
+            return serde_json::from_str(&text).map_err(|err| AiError::Parse(err.to_string()));
+        }
+        let message = api_error_message(status.as_u16(), &text);
+        let lower = text.to_ascii_lowercase();
+        let retryable = (status.as_u16() == 400 || status.as_u16() == 422)
+            && match index {
+                0 => {
+                    lower.contains("response_format")
+                        || lower.contains("enable_thinking")
+                        || lower.contains("unknown")
+                        || lower.contains("unrecognized")
+                        || lower.contains("invalid_parameter")
+                }
+                1 => {
+                    lower.contains("enable_thinking")
+                        || lower.contains("unknown")
+                        || lower.contains("unrecognized")
+                        || lower.contains("invalid_parameter")
+                }
+                _ => false,
+            };
+        if retryable {
+            last_error = Some(message);
+            continue;
+        }
+        return Err(AiError::Api(message));
+    }
+    Err(AiError::Api(
+        last_error.unwrap_or_else(|| "request failed".into()),
+    ))
 }
 
 fn build_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, AiError> {
@@ -298,29 +338,39 @@ fn api_error_message(status: u16, body: &str) -> String {
 }
 
 fn extract_content(value: &serde_json::Value) -> Result<String, AiError> {
+    let finish_reason = value
+        .pointer("/choices/0/finish_reason")
+        .and_then(|reason| reason.as_str())
+        .unwrap_or("unknown");
     let message = value
         .pointer("/choices/0/message")
         .ok_or_else(|| AiError::Parse("response has no choices[0].message".into()))?;
-    let content = message
-        .get("content")
-        .ok_or_else(|| AiError::Parse("response message has no content".into()))?;
-    if let Some(text) = content.as_str() {
-        return Ok(text.to_string());
-    }
-    if let Some(parts) = content.as_array() {
-        let mut out = String::new();
-        for part in parts {
-            if let Some(text) = part.get("text").and_then(|text| text.as_str()) {
-                out.push_str(text);
-            } else if let Some(text) = part.as_str() {
-                out.push_str(text);
+    for key in ["content", "reasoning_content", "reasoning"] {
+        let Some(part) = message.get(key) else {
+            continue;
+        };
+        if let Some(text) = part.as_str() {
+            if !text.trim().is_empty() {
+                return Ok(text.to_string());
             }
         }
-        if !out.is_empty() {
-            return Ok(out);
+        if let Some(parts) = part.as_array() {
+            let mut out = String::new();
+            for item in parts {
+                if let Some(text) = item.get("text").and_then(|text| text.as_str()) {
+                    out.push_str(text);
+                } else if let Some(text) = item.as_str() {
+                    out.push_str(text);
+                }
+            }
+            if !out.trim().is_empty() {
+                return Ok(out);
+            }
         }
     }
-    Err(AiError::Parse("response content is empty".into()))
+    Err(AiError::Parse(format!(
+        "response content is empty (finish_reason: {finish_reason}); the model may have run out of tokens while reasoning"
+    )))
 }
 
 fn extract_json_object(content: &str) -> Result<&str, AiError> {
@@ -602,6 +652,22 @@ mod tests {
         let json = extract_json_object(&content).unwrap();
         let value: serde_json::Value = serde_json::from_str(json).unwrap();
         assert_eq!(value["name"], "Test AI Theme");
+    }
+
+    #[test]
+    fn falls_back_to_reasoning_content_when_content_is_empty() {
+        let value = serde_json::json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning_content": "{\"name\":\"Reasoned\"}"
+                }
+            }]
+        });
+        let content = extract_content(&value).unwrap();
+        assert!(content.contains("Reasoned"));
     }
 
     #[test]
