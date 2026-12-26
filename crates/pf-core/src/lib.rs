@@ -18,5 +18,5 @@ pub use paths::AppPaths;
 pub use role::RoleId;
 pub use theme::{
     Frame, MAX_ANIMATION_DURATION_MS, MAX_FRAMES, Role, SCHEMA_VERSION, Theme, ThemeSummary,
-    Variant,
+    Variant, validate_theme_id,
 };

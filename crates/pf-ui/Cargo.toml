@@ -1,0 +1,24 @@
+[package]
+name = "pf-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "PointerForge desktop application built with egui"
+
+[[bin]]
+name = "pointerforge"
+path = "src/main.rs"
+
+[dependencies]
+pf-core = { path = "../pf-core" }
+pf-format = { path = "../pf-format" }
+pf-render = { path = "../pf-render" }
+pf-platform = { path = "../pf-platform" }
+pf-backends = { path = "../pf-backends" }
+eframe.workspace = true
+egui.workspace = true
+egui-file-dialog.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
