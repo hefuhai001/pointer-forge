@@ -6,6 +6,9 @@ members = [
     "crates/pf-render",
     "crates/pf-platform",
     "crates/pf-platform-windows",
+    "crates/pf-platform-linux",
+    "crates/pf-platform-macos",
+    "crates/pf-backends",
 ]
 
 [workspace.package]

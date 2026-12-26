@@ -466,6 +466,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
+name = "pf-backends"
+version = "0.1.0"
+dependencies = [
+ "pf-core",
+ "pf-platform",
+ "pf-platform-linux",
+ "pf-platform-macos",
+ "pf-platform-windows",
+ "tempfile",
+]
+
+[[package]]
 name = "pf-core"
 version = "0.1.0"
 dependencies = [
@@ -496,6 +508,32 @@ name = "pf-platform"
 version = "0.1.0"
 dependencies = [
  "pf-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "pf-platform-linux"
+version = "0.1.0"
+dependencies = [
+ "pf-core",
+ "pf-format",
+ "pf-platform",
+ "pf-render",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "pf-platform-macos"
+version = "0.1.0"
+dependencies = [
+ "pf-core",
+ "pf-platform",
  "serde",
  "serde_json",
  "tempfile",

@@ -1,0 +1,17 @@
+[package]
+name = "pf-backends"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Platform backend selection for PointerForge"
+
+[dependencies]
+pf-core = { path = "../pf-core" }
+pf-platform = { path = "../pf-platform" }
+pf-platform-windows = { path = "../pf-platform-windows" }
+pf-platform-linux = { path = "../pf-platform-linux" }
+pf-platform-macos = { path = "../pf-platform-macos" }
+
+[dev-dependencies]
+tempfile.workspace = true

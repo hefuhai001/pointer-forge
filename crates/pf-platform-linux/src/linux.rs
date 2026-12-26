@@ -1,0 +1,713 @@
+use crate::common::{
+    DesktopKind, SessionKind, detect_desktop_from, detect_session_from, parse_gsettings_string,
+    parse_gsettings_u32, sanitize_theme_name,
+};
+use pf_core::{AppPaths, RoleId, Theme};
+use pf_platform::{
+    ApplyOptions, ApplyReport, BackendCapability, BackendError, CursorBackend, PlatformKind,
+    SupportLevel, SystemSnapshot, VerifyReport, now_unix,
+};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct LinuxSnapshot {
+    session: SessionKind,
+    desktop: DesktopKind,
+    previous_theme: Option<String>,
+    previous_size: Option<u32>,
+    existing_pointerforge_dirs: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct LinuxApplyData {
+    theme_id: String,
+    theme_name: String,
+    theme_dir: String,
+    session: SessionKind,
+    desktop: DesktopKind,
+    size_px: u32,
+    adapter_applied: bool,
+}
+
+struct AdapterOutcome {
+    applied: bool,
+    warnings: Vec<String>,
+}
+
+pub struct LinuxBackend {
+    _paths: AppPaths,
+}
+
+impl LinuxBackend {
+    pub fn new(paths: AppPaths) -> Self {
+        Self { _paths: paths }
+    }
+
+    fn session(&self) -> SessionKind {
+        detect_session_from(
+            std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+            std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+            std::env::var("DISPLAY").ok().as_deref(),
+        )
+    }
+
+    fn desktop(&self) -> DesktopKind {
+        detect_desktop_from(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref())
+    }
+
+    fn platform(&self) -> PlatformKind {
+        match self.session() {
+            SessionKind::X11 => PlatformKind::LinuxX11,
+            SessionKind::Wayland => PlatformKind::LinuxWayland,
+            SessionKind::Unknown => PlatformKind::Unknown,
+        }
+    }
+
+    fn apply_adapter(
+        &self,
+        desktop: DesktopKind,
+        theme_name: &str,
+        size: u32,
+    ) -> Result<AdapterOutcome, BackendError> {
+        let size_string = size.to_string();
+        match desktop {
+            DesktopKind::Gnome => {
+                run_command(
+                    "gsettings",
+                    &[
+                        "set",
+                        "org.gnome.desktop.interface",
+                        "cursor-theme",
+                        theme_name,
+                    ],
+                )?;
+                run_command(
+                    "gsettings",
+                    &[
+                        "set",
+                        "org.gnome.desktop.interface",
+                        "cursor-size",
+                        size_string.as_str(),
+                    ],
+                )?;
+                Ok(AdapterOutcome {
+                    applied: true,
+                    warnings: Vec::new(),
+                })
+            }
+            DesktopKind::Kde => {
+                if run_command(
+                    "plasma-apply-cursortheme",
+                    &[theme_name, "--size", size_string.as_str()],
+                )
+                .is_ok()
+                {
+                    return Ok(AdapterOutcome {
+                        applied: true,
+                        warnings: vec![
+                            "KDE Plasma may require a restart or re-login for all apps to use the new cursor theme.".into(),
+                        ],
+                    });
+                }
+                let mut last_error = None;
+                for program in ["kwriteconfig6", "kwriteconfig5"] {
+                    let theme_result = run_command(
+                        program,
+                        &[
+                            "--file",
+                            "kcminputrc",
+                            "--group",
+                            "Mouse",
+                            "--key",
+                            "cursorTheme",
+                            theme_name,
+                        ],
+                    );
+                    let size_result = run_command(
+                        program,
+                        &[
+                            "--file",
+                            "kcminputrc",
+                            "--group",
+                            "Mouse",
+                            "--key",
+                            "cursorSize",
+                            size_string.as_str(),
+                        ],
+                    );
+                    match (theme_result, size_result) {
+                        (Ok(_), Ok(_)) => {
+                            return Ok(AdapterOutcome {
+                                applied: true,
+                                warnings: vec![
+                                    "KDE Plasma may require a restart or re-login for all apps to use the new cursor theme.".into(),
+                                ],
+                            });
+                        }
+                        (Err(err), _) | (_, Err(err)) => last_error = Some(err),
+                    }
+                }
+                Err(last_error.unwrap_or_else(|| {
+                    BackendError::Platform("no KDE cursor configuration tool is available".into())
+                }))
+            }
+            DesktopKind::Xfce => {
+                run_command(
+                    "xfconf-query",
+                    &[
+                        "-c",
+                        "xsettings",
+                        "-p",
+                        "/Gtk/CursorThemeName",
+                        "-s",
+                        theme_name,
+                    ],
+                )?;
+                run_command(
+                    "xfconf-query",
+                    &[
+                        "-c",
+                        "xsettings",
+                        "-p",
+                        "/Gtk/CursorThemeSize",
+                        "-s",
+                        size_string.as_str(),
+                    ],
+                )?;
+                Ok(AdapterOutcome {
+                    applied: true,
+                    warnings: Vec::new(),
+                })
+            }
+            DesktopKind::Sway => match run_command(
+                "swaymsg",
+                &[
+                    "seat",
+                    "seat0",
+                    "xcursor_theme",
+                    theme_name,
+                    size_string.as_str(),
+                ],
+            ) {
+                Ok(_) => Ok(AdapterOutcome {
+                    applied: true,
+                    warnings: vec![
+                        "Sway may need a config reload and running apps may need a restart.".into(),
+                    ],
+                }),
+                Err(err) => Ok(AdapterOutcome {
+                    applied: false,
+                    warnings: vec![format!(
+                        "Theme installed, but Sway could not be updated automatically ({err}). Add 'seat seat0 xcursor_theme {theme_name} {size}' to your Sway config."
+                    )],
+                }),
+            },
+            DesktopKind::Hyprland => {
+                match run_command("hyprctl", &["setcursor", theme_name, size_string.as_str()]) {
+                    Ok(_) => Ok(AdapterOutcome {
+                        applied: true,
+                        warnings: vec![
+                            "Hyprland may require restarting apps to pick up the new cursor theme."
+                                .into(),
+                        ],
+                    }),
+                    Err(err) => Ok(AdapterOutcome {
+                        applied: false,
+                        warnings: vec![format!(
+                            "Theme installed, but Hyprland could not be updated automatically ({err}). Run 'hyprctl setcursor {theme_name} {size}' manually."
+                        )],
+                    }),
+                }
+            }
+            DesktopKind::Other => Ok(AdapterOutcome {
+                applied: false,
+                warnings: vec![format!(
+                    "Theme installed at {}. Select '{theme_name}' manually in your desktop environment.",
+                    self.theme_dir(theme_name)
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|_| "~/.local/share/icons".into())
+                )],
+            }),
+        }
+    }
+
+    fn read_previous_theme(&self, desktop: DesktopKind) -> Option<String> {
+        match desktop {
+            DesktopKind::Gnome => try_command(
+                "gsettings",
+                &["get", "org.gnome.desktop.interface", "cursor-theme"],
+            )
+            .and_then(|output| parse_gsettings_string(&output)),
+            DesktopKind::Kde => try_command(
+                "kreadconfig6",
+                &[
+                    "--file",
+                    "kcminputrc",
+                    "--group",
+                    "Mouse",
+                    "--key",
+                    "cursorTheme",
+                ],
+            )
+            .or_else(|| {
+                try_command(
+                    "kreadconfig5",
+                    &[
+                        "--file",
+                        "kcminputrc",
+                        "--group",
+                        "Mouse",
+                        "--key",
+                        "cursorTheme",
+                    ],
+                )
+            })
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
+            DesktopKind::Xfce => try_command(
+                "xfconf-query",
+                &["-c", "xsettings", "-p", "/Gtk/CursorThemeName"],
+            )
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
+            _ => std::env::var("XCURSOR_THEME")
+                .ok()
+                .filter(|value| !value.is_empty()),
+        }
+    }
+
+    fn read_previous_size(&self, desktop: DesktopKind) -> Option<u32> {
+        match desktop {
+            DesktopKind::Gnome => try_command(
+                "gsettings",
+                &["get", "org.gnome.desktop.interface", "cursor-size"],
+            )
+            .and_then(|output| parse_gsettings_u32(&output)),
+            DesktopKind::Kde => try_command(
+                "kreadconfig6",
+                &[
+                    "--file",
+                    "kcminputrc",
+                    "--group",
+                    "Mouse",
+                    "--key",
+                    "cursorSize",
+                ],
+            )
+            .or_else(|| {
+                try_command(
+                    "kreadconfig5",
+                    &[
+                        "--file",
+                        "kcminputrc",
+                        "--group",
+                        "Mouse",
+                        "--key",
+                        "cursorSize",
+                    ],
+                )
+            })
+            .and_then(|value| value.trim().parse::<u32>().ok()),
+            DesktopKind::Xfce => try_command(
+                "xfconf-query",
+                &["-c", "xsettings", "-p", "/Gtk/CursorThemeSize"],
+            )
+            .and_then(|value| value.trim().parse::<u32>().ok()),
+            _ => std::env::var("XCURSOR_SIZE")
+                .ok()
+                .and_then(|value| value.trim().parse::<u32>().ok()),
+        }
+    }
+
+    fn data_home(&self) -> Result<PathBuf, BackendError> {
+        if let Some(value) = std::env::var_os("XDG_DATA_HOME") {
+            if !value.is_empty() {
+                return Ok(PathBuf::from(value));
+            }
+        }
+        let home = std::env::var_os("HOME")
+            .ok_or_else(|| BackendError::Platform("HOME is not set".into()))?;
+        Ok(PathBuf::from(home).join(".local").join("share"))
+    }
+
+    fn icons_dir(&self) -> Result<PathBuf, BackendError> {
+        Ok(self.data_home()?.join("icons"))
+    }
+
+    fn theme_dir(&self, theme_name: &str) -> Result<PathBuf, BackendError> {
+        Ok(self.icons_dir()?.join(theme_name))
+    }
+
+    fn existing_pointerforge_dirs(&self) -> Vec<String> {
+        let Ok(icons) = self.icons_dir() else {
+            return Vec::new();
+        };
+        let Ok(entries) = std::fs::read_dir(icons) else {
+            return Vec::new();
+        };
+        let mut dirs = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() && path.join(".pointerforge").is_file() {
+                if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+                    dirs.push(name.to_string());
+                }
+            }
+        }
+        dirs.sort();
+        dirs
+    }
+
+    fn verify_adapter(
+        &self,
+        desktop: DesktopKind,
+        theme_name: &str,
+        size: u32,
+        verify: &mut VerifyReport,
+    ) {
+        match desktop {
+            DesktopKind::Gnome => {
+                let theme_ok = try_command(
+                    "gsettings",
+                    &["get", "org.gnome.desktop.interface", "cursor-theme"],
+                )
+                .and_then(|output| parse_gsettings_string(&output))
+                .map(|value| value == theme_name)
+                .unwrap_or(false);
+                verify.push(
+                    "GNOME cursor-theme",
+                    theme_ok,
+                    format!("expected {theme_name}"),
+                );
+                let size_ok = try_command(
+                    "gsettings",
+                    &["get", "org.gnome.desktop.interface", "cursor-size"],
+                )
+                .and_then(|output| parse_gsettings_u32(&output))
+                .map(|value| value == size)
+                .unwrap_or(false);
+                verify.push("GNOME cursor-size", size_ok, format!("expected {size}"));
+            }
+            DesktopKind::Kde => {
+                let theme_ok = try_command(
+                    "kreadconfig6",
+                    &[
+                        "--file",
+                        "kcminputrc",
+                        "--group",
+                        "Mouse",
+                        "--key",
+                        "cursorTheme",
+                    ],
+                )
+                .or_else(|| {
+                    try_command(
+                        "kreadconfig5",
+                        &[
+                            "--file",
+                            "kcminputrc",
+                            "--group",
+                            "Mouse",
+                            "--key",
+                            "cursorTheme",
+                        ],
+                    )
+                })
+                .map(|value| value.trim() == theme_name)
+                .unwrap_or(false);
+                verify.push(
+                    "KDE cursorTheme",
+                    theme_ok,
+                    format!("expected {theme_name}"),
+                );
+            }
+            DesktopKind::Xfce => {
+                let theme_ok = try_command(
+                    "xfconf-query",
+                    &["-c", "xsettings", "-p", "/Gtk/CursorThemeName"],
+                )
+                .map(|value| value.trim() == theme_name)
+                .unwrap_or(false);
+                verify.push(
+                    "Xfce CursorThemeName",
+                    theme_ok,
+                    format!("expected {theme_name}"),
+                );
+            }
+            DesktopKind::Sway | DesktopKind::Hyprland => {
+                verify.push(
+                    "compositor adapter",
+                    true,
+                    "adapter command completed; compositor read-back is not available",
+                );
+            }
+            DesktopKind::Other => {
+                verify.push(
+                    "manual selection",
+                    true,
+                    "theme installed; desktop environment requires manual selection",
+                );
+            }
+        }
+    }
+}
+
+impl CursorBackend for LinuxBackend {
+    fn probe(&self) -> BackendCapability {
+        let session = self.session();
+        let desktop = self.desktop();
+        let platform = self.platform();
+        match session {
+            SessionKind::Unknown => BackendCapability {
+                platform: PlatformKind::Unknown,
+                backend_name: "linux-xcursor".into(),
+                level: SupportLevel::L3,
+                available: false,
+                needs_helper: false,
+                needs_permission: false,
+                limitations: vec!["No X11 or Wayland session was detected.".into()],
+                supported_roles: Vec::new(),
+                details: "Run PointerForge inside a graphical Linux session.".into(),
+            },
+            SessionKind::X11 => BackendCapability {
+                platform,
+                backend_name: "linux-xcursor".into(),
+                level: SupportLevel::L1,
+                available: true,
+                needs_helper: false,
+                needs_permission: false,
+                limitations: vec![
+                    "Xcursor themes are loaded when apps start; already-running apps may need a restart.".into(),
+                    "Flatpak/Snap apps may not see themes installed under ~/.local/share/icons.".into(),
+                ],
+                supported_roles: RoleId::ALL.to_vec(),
+                details: format!(
+                    "Installs an Xcursor theme under ~/.local/share/icons and applies it through {}.",
+                    desktop.display_name()
+                ),
+            },
+            SessionKind::Wayland => BackendCapability {
+                platform,
+                backend_name: "linux-xcursor".into(),
+                level: SupportLevel::L2,
+                available: true,
+                needs_helper: false,
+                needs_permission: false,
+                limitations: vec![
+                    "Wayland compositors own the cursor; PointerForge installs an Xcursor theme and requests a compositor setting.".into(),
+                    "Some apps need a restart or re-login; global takeover or overlay is not supported on Wayland.".into(),
+                    "Flatpak/Snap apps may not see themes installed under ~/.local/share/icons.".into(),
+                ],
+                supported_roles: RoleId::ALL.to_vec(),
+                details: format!(
+                    "Installs an Xcursor theme and applies it through {} on Wayland.",
+                    desktop.display_name()
+                ),
+            },
+        }
+    }
+
+    fn snapshot(&self) -> Result<SystemSnapshot, BackendError> {
+        let session = self.session();
+        let desktop = self.desktop();
+        let snapshot = LinuxSnapshot {
+            session,
+            desktop,
+            previous_theme: self.read_previous_theme(desktop),
+            previous_size: self.read_previous_size(desktop),
+            existing_pointerforge_dirs: self.existing_pointerforge_dirs(),
+        };
+        Ok(SystemSnapshot::new(
+            self.platform(),
+            serde_json::to_value(snapshot)?,
+        ))
+    }
+
+    fn apply(
+        &self,
+        theme: &Theme,
+        options: &ApplyOptions,
+        snapshot: &SystemSnapshot,
+    ) -> Result<ApplyReport, BackendError> {
+        let capability = self.probe();
+        if !capability.available {
+            return Err(BackendError::Unavailable(capability.details));
+        }
+        theme
+            .validate()
+            .map_err(|err| BackendError::InvalidTheme(err.to_string()))?;
+
+        let theme_name = sanitize_theme_name(&theme.id);
+        let target_dir = self.theme_dir(&theme_name)?;
+        if target_dir.exists() {
+            if target_dir.join(".pointerforge").is_file() {
+                std::fs::remove_dir_all(&target_dir)?;
+            } else {
+                return Err(BackendError::Platform(format!(
+                    "{} already exists and was not created by PointerForge",
+                    target_dir.display()
+                )));
+            }
+        }
+        if let Some(parent) = target_dir.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if let Err(err) = pf_format::write_xcursor_theme(theme, &target_dir, &theme_name) {
+            let _ = std::fs::remove_dir_all(&target_dir);
+            return Err(BackendError::Platform(format!(
+                "install Xcursor theme: {err}"
+            )));
+        }
+
+        let size = options.size_px.unwrap_or(32).clamp(16, 128) as u32;
+        let desktop = self.desktop();
+        let outcome = match self.apply_adapter(desktop, &theme_name, size) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&target_dir);
+                return Err(err);
+            }
+        };
+
+        let data = LinuxApplyData {
+            theme_id: theme.id.clone(),
+            theme_name: theme_name.clone(),
+            theme_dir: target_dir.to_string_lossy().to_string(),
+            session: self.session(),
+            desktop,
+            size_px: size,
+            adapter_applied: outcome.applied,
+        };
+        let mut warnings = outcome.warnings;
+        warnings.push(
+            "Some already-running apps may keep the old cursor until restarted or until you log in again."
+                .into(),
+        );
+        let mut report = ApplyReport {
+            backend: capability.backend_name,
+            platform: self.platform(),
+            level: capability.level,
+            theme_id: theme.id.clone(),
+            theme_name: theme.name.clone(),
+            installed_paths: vec![target_dir.clone()],
+            changed_items: vec![
+                format!("theme directory {}", target_dir.display()),
+                format!("desktop adapter {}", desktop.display_name()),
+            ],
+            warnings,
+            requires_restart: true,
+            verification: VerifyReport::new(),
+            platform_data: serde_json::to_value(&data)?,
+            applied_at_unix: now_unix(),
+        };
+        let verification = self.verify(&report);
+        report.verification = verification.clone();
+        if !verification.ok {
+            let _ = self.restore(snapshot);
+            return Err(BackendError::VerificationFailed(format!(
+                "{} of {} Linux checks failed",
+                verification.checks.iter().filter(|check| !check.ok).count(),
+                verification.checks.len()
+            )));
+        }
+        Ok(report)
+    }
+
+    fn verify(&self, report: &ApplyReport) -> VerifyReport {
+        let mut verify = VerifyReport::new();
+        let data: LinuxApplyData = match serde_json::from_value(report.platform_data.clone()) {
+            Ok(data) => data,
+            Err(err) => return VerifyReport::failed(format!("invalid report data: {err}")),
+        };
+        let theme_dir = PathBuf::from(&data.theme_dir);
+        verify.push(
+            "Xcursor primary cursor",
+            theme_dir.join("cursors").join("left_ptr").is_file(),
+            theme_dir
+                .join("cursors")
+                .join("left_ptr")
+                .display()
+                .to_string(),
+        );
+        verify.push(
+            "Xcursor index.theme",
+            theme_dir.join("index.theme").is_file(),
+            theme_dir.join("index.theme").display().to_string(),
+        );
+        let marker_ok = std::fs::read_to_string(theme_dir.join(".pointerforge"))
+            .map(|value| value == data.theme_id)
+            .unwrap_or(false);
+        verify.push(
+            "PointerForge ownership marker",
+            marker_ok,
+            data.theme_dir.clone(),
+        );
+        if data.adapter_applied {
+            self.verify_adapter(data.desktop, &data.theme_name, data.size_px, &mut verify);
+        } else {
+            verify.push(
+                "desktop adapter",
+                true,
+                "theme installed; manual selection is required",
+            );
+        }
+        verify.finish()
+    }
+
+    fn restore(&self, snapshot: &SystemSnapshot) -> Result<(), BackendError> {
+        let snapshot: LinuxSnapshot = serde_json::from_value(snapshot.data.clone())
+            .map_err(|err| BackendError::Platform(format!("invalid Linux snapshot: {err}")))?;
+        let existing: std::collections::BTreeSet<&str> = snapshot
+            .existing_pointerforge_dirs
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let icons_dir = self.icons_dir()?;
+        if icons_dir.is_dir() {
+            for entry in std::fs::read_dir(&icons_dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                if !path.is_dir() || !path.join(".pointerforge").is_file() {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                if !existing.contains(name) {
+                    std::fs::remove_dir_all(&path)?;
+                }
+            }
+        }
+        if let Some(previous_theme) = snapshot.previous_theme.as_deref() {
+            let size = snapshot.previous_size.unwrap_or(32).clamp(16, 128);
+            self.apply_adapter(snapshot.desktop, previous_theme, size)?;
+        }
+        Ok(())
+    }
+}
+
+fn run_command(program: &str, args: &[&str]) -> Result<String, BackendError> {
+    let output = Command::new(program)
+        .args(args)
+        .output()
+        .map_err(|err| BackendError::Platform(format!("{program}: {err}")))?;
+    if !output.status.success() {
+        return Err(BackendError::Platform(format!(
+            "{program} exited with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn try_command(program: &str, args: &[&str]) -> Option<String> {
+    run_command(program, args).ok()
+}
+
+#[allow(dead_code)]
+fn path_is_inside(path: &Path, root: &Path) -> bool {
+    path.starts_with(root)
+}
