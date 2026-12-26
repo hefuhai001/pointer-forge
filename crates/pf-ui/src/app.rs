@@ -1,5 +1,10 @@
 use crate::i18n::Lang;
+use crate::icons::{Icon, IconCache};
 use crate::preview::{PreviewBackground, PreviewState};
+use crate::theme::{
+    ButtonStyle, Palette, badge, card, empty_state_icon, icon_button, icon_label_button,
+    paint_icon, section_title, segmented, sidebar_item,
+};
 use egui::{
     Align, Align2, Color32, Context, FontData, FontDefinitions, FontFamily, FontId, Layout,
     RichText, ScrollArea, Sense, Stroke, TextureHandle, TextureOptions, Ui, pos2, vec2,
@@ -16,12 +21,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Duration;
-
-const ACCENT: Color32 = Color32::from_rgb(56, 189, 248);
-const SUCCESS: Color32 = Color32::from_rgb(52, 211, 153);
-const WARNING: Color32 = Color32::from_rgb(251, 191, 36);
-const DANGER: Color32 = Color32::from_rgb(248, 113, 113);
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum View {
@@ -43,6 +43,15 @@ enum StatusKind {
 struct StatusMessage {
     kind: StatusKind,
     text: String,
+    shown_at: Instant,
+}
+
+#[derive(Clone, Debug)]
+enum ConfirmAction {
+    DeleteTheme { id: String, name: String },
+    RestoreBackup,
+    RemoveRole { role: RoleId },
+    LeaveEditor,
 }
 
 enum TaskResult {
@@ -61,6 +70,21 @@ struct EditorState {
 enum EditorAction {
     ReplaceImage,
     RemoveRole,
+}
+
+enum ThemeAction {
+    Edit(String),
+    Apply(String),
+    Export(String),
+    Delete(String, String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditorHeaderAction {
+    Back,
+    Save,
+    Export,
+    Apply,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -86,6 +110,8 @@ pub struct PointerForgeApp {
     editor: Option<EditorState>,
     active_theme_id: Option<String>,
     pending: Option<PendingApply>,
+    icons: Arc<IconCache>,
+    confirm: Option<ConfirmAction>,
     task_rx: Option<Receiver<TaskResult>>,
     busy: Option<String>,
     status: Option<StatusMessage>,
@@ -135,6 +161,8 @@ impl PointerForgeApp {
             editor: None,
             active_theme_id,
             pending,
+            icons: Arc::new(IconCache::new()),
+            confirm: None,
             task_rx: None,
             busy: None,
             status: None,
@@ -159,23 +187,125 @@ impl PointerForgeApp {
         app
     }
 
+    fn palette(&self) -> Palette {
+        Palette::new(self.dark_mode)
+    }
+
     fn apply_visuals(&self, ctx: &Context) {
+        let p = self.palette();
+        ctx.set_theme(if self.dark_mode {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
         let mut visuals = if self.dark_mode {
             egui::Visuals::dark()
         } else {
             egui::Visuals::light()
         };
-        visuals.selection.bg_fill = ACCENT;
+        visuals.panel_fill = p.bg;
+        visuals.window_fill = p.card;
+        visuals.extreme_bg_color = p.input_bg;
+        visuals.text_edit_bg_color = Some(p.input_bg);
+        visuals.faint_bg_color = p.sidebar;
+        visuals.window_stroke = Stroke::new(1.0, p.border);
+        visuals.window_corner_radius = egui::CornerRadius::same(12);
+        visuals.menu_corner_radius = egui::CornerRadius::same(10);
+        visuals.selection.bg_fill = p.accent;
         visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-        visuals.hyperlink_color = ACCENT;
+        visuals.hyperlink_color = p.accent;
+        visuals.override_text_color = Some(p.text);
+        visuals.weak_text_color = Some(p.muted);
+        visuals.warn_fg_color = p.warning;
+        visuals.error_fg_color = p.danger;
+
+        visuals.widgets.noninteractive.bg_fill = p.card;
+        visuals.widgets.noninteractive.weak_bg_fill = p.card;
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
+        visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(10);
+
+        visuals.widgets.inactive.bg_fill = p.control;
+        visuals.widgets.inactive.weak_bg_fill = p.control;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
+        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text);
+        visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(8);
+
+        visuals.widgets.hovered.bg_fill = p.control_hover;
+        visuals.widgets.hovered.weak_bg_fill = p.control_hover;
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.border);
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text);
+        visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(8);
+
+        visuals.widgets.active.bg_fill = p.control_active;
+        visuals.widgets.active.weak_bg_fill = p.control_active;
+        visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
+        visuals.widgets.active.fg_stroke = Stroke::new(1.0, p.text);
+        visuals.widgets.active.corner_radius = egui::CornerRadius::same(8);
+
+        visuals.widgets.open.bg_fill = p.control_hover;
+        visuals.widgets.open.weak_bg_fill = p.control_hover;
+        visuals.widgets.open.bg_stroke = Stroke::new(1.0, p.border);
+        visuals.widgets.open.fg_stroke = Stroke::new(1.0, p.text);
+        visuals.widgets.open.corner_radius = egui::CornerRadius::same(8);
+
         ctx.set_visuals(visuals);
+
+        let mut style = (*ctx.global_style()).clone();
+        style.spacing.item_spacing = vec2(8.0, 8.0);
+        style.spacing.button_padding = vec2(10.0, 5.0);
+        style.spacing.interact_size.y = 30.0;
+        style.spacing.scroll.floating = true;
+        style.spacing.scroll.bar_width = 6.0;
+        style.spacing.scroll.floating_width = 3.0;
+        style
+            .text_styles
+            .insert(egui::TextStyle::Heading, FontId::proportional(22.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Body, FontId::proportional(13.5));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Button, FontId::proportional(13.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Small, FontId::proportional(11.5));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Monospace, FontId::monospace(12.0));
+        ctx.set_global_style(style);
     }
 
     fn set_status(&mut self, kind: StatusKind, text: impl Into<String>) {
         self.status = Some(StatusMessage {
             kind,
             text: text.into(),
+            shown_at: Instant::now(),
         });
+    }
+
+    fn tick_status(&mut self, ctx: &Context) {
+        let Some(status) = &self.status else {
+            return;
+        };
+        let ttl = match status.kind {
+            StatusKind::Info | StatusKind::Success => 4.0,
+            StatusKind::Warning => 8.0,
+            StatusKind::Error => 12.0,
+        };
+        let elapsed = status.shown_at.elapsed().as_secs_f32();
+        if elapsed >= ttl {
+            self.status = None;
+        } else {
+            ctx.request_repaint_after(Duration::from_secs_f32(ttl - elapsed));
+        }
+    }
+
+    fn request_restore(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.confirm = Some(ConfirmAction::RestoreBackup);
     }
 
     fn save_settings(&self) {
@@ -508,7 +638,7 @@ impl PointerForgeApp {
         }
     }
 
-    fn delete_theme(&mut self, theme_id: &str) {
+    fn delete_theme(&mut self, theme_id: &str, theme_name: &str) {
         if self.active_theme_id.as_deref() == Some(theme_id) {
             self.set_status(
                 StatusKind::Warning,
@@ -519,6 +649,13 @@ impl PointerForgeApp {
             );
             return;
         }
+        self.confirm = Some(ConfirmAction::DeleteTheme {
+            id: theme_id.to_string(),
+            name: theme_name.to_string(),
+        });
+    }
+
+    fn delete_theme_now(&mut self, theme_id: &str) {
         match self.store.delete(theme_id) {
             Ok(()) => {
                 if self.editor.as_ref().map(|editor| editor.theme.id.as_str()) == Some(theme_id) {
@@ -587,32 +724,6 @@ impl PointerForgeApp {
                 "Use 'Replace with image' to add at least one role, then save.",
             ),
         );
-    }
-
-    fn create_sample(&mut self) {
-        let theme = pf_render::sample_theme();
-        match self.store.save(&theme) {
-            Ok(summary) => {
-                self.reload_summaries();
-                self.last_import = Some(summary);
-                self.last_import_warnings.clear();
-                self.set_status(
-                    StatusKind::Success,
-                    self.lang.tr(
-                        "已创建原创示例主题 Aurora Glass。",
-                        "Created the original sample theme Aurora Glass.",
-                    ),
-                );
-            }
-            Err(err) => self.set_status(
-                StatusKind::Error,
-                format!(
-                    "{}: {err}",
-                    self.lang
-                        .tr("创建示例主题失败", "Could not create sample theme")
-                ),
-            ),
-        }
     }
 
     fn import_path(&mut self, path: &Path) {
@@ -758,70 +869,104 @@ impl PointerForgeApp {
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
-        egui::Panel::top("top_bar").exact_size(56.0).show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("PointerForge")
-                        .strong()
-                        .size(20.0)
-                        .color(ACCENT),
-                );
-                ui.label(
-                    RichText::new(self.lang.tr("指针工坊", "Cursor Studio"))
-                        .size(12.0)
-                        .color(ui.visuals().weak_text_color()),
-                );
-                ui.add_space(14.0);
-                self.active_chip(ui);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(6.0);
-                    if ui
-                        .add_enabled(
-                            self.busy.is_none()
-                                && (self.active_theme_id.is_some() || self.has_backups()),
-                            egui::Button::new(format!("↩ {}", self.lang.tr("恢复", "Restore"))),
+        let p = self.palette();
+        let icons = self.icons.clone();
+        let mut restore = false;
+        let mut toggle_theme = false;
+        let mut toggle_lang = false;
+        egui::Panel::top("top_bar")
+            .exact_size(48.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(p.bg)
+                    .inner_margin(egui::Margin::symmetric(14, 0)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let (logo_rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+                    let painter = ui.painter_at(logo_rect);
+                    painter.rect_filled(logo_rect, 7.0, p.accent);
+                    paint_icon(
+                        &icons,
+                        &painter,
+                        ui.ctx(),
+                        logo_rect.shrink(4.0),
+                        Icon::Cursor,
+                        Color32::WHITE,
+                    );
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new("PointerForge")
+                            .strong()
+                            .size(15.5)
+                            .color(p.text),
+                    );
+                    ui.add_space(10.0);
+                    self.active_chip(ui);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(ui, &icons, p, Icon::Globe, ButtonStyle::Ghost, true)
+                            .on_hover_text(self.lang.tr("切换语言", "Switch language"))
+                            .clicked()
+                        {
+                            toggle_lang = true;
+                        }
+                        if icon_button(
+                            ui,
+                            &icons,
+                            p,
+                            if self.dark_mode {
+                                Icon::Sun
+                            } else {
+                                Icon::Moon
+                            },
+                            ButtonStyle::Ghost,
+                            true,
+                        )
+                        .on_hover_text(self.lang.tr("切换浅色/深色", "Toggle light/dark"))
+                        .clicked()
+                        {
+                            toggle_theme = true;
+                        }
+                        let can_restore = self.busy.is_none()
+                            && (self.active_theme_id.is_some() || self.has_backups());
+                        if icon_button(
+                            ui,
+                            &icons,
+                            p,
+                            Icon::Restore,
+                            ButtonStyle::Ghost,
+                            can_restore,
                         )
                         .on_hover_text(self.lang.tr(
                             "恢复最近一次应用前的系统光标设置",
                             "Restore the most recent pre-apply cursor settings",
                         ))
                         .clicked()
-                    {
-                        self.start_restore();
-                    }
-                    if ui
-                        .button(if self.dark_mode { "☀" } else { "🌙" })
-                        .on_hover_text(self.lang.tr("切换浅色/深色", "Toggle light/dark"))
-                        .clicked()
-                    {
-                        self.dark_mode = !self.dark_mode;
-                        self.save_settings();
-                    }
-                    if ui
-                        .button(self.lang.label())
-                        .on_hover_text(self.lang.tr("切换语言", "Switch language"))
-                        .clicked()
-                    {
-                        self.lang = match self.lang {
-                            Lang::Zh => Lang::En,
-                            Lang::En => Lang::Zh,
-                        };
-                        self.save_settings();
-                    }
-                    if ui
-                        .button(format!("⚙ {}", self.lang.tr("设置", "Settings")))
-                        .clicked()
-                    {
-                        self.view = View::Settings;
-                    }
+                        {
+                            restore = true;
+                        }
+                    });
                 });
             });
-        });
+        if toggle_lang {
+            self.lang = match self.lang {
+                Lang::Zh => Lang::En,
+                Lang::En => Lang::Zh,
+            };
+            self.save_settings();
+        }
+        if toggle_theme {
+            self.dark_mode = !self.dark_mode;
+            self.save_settings();
+        }
+        if restore {
+            self.request_restore();
+        }
     }
 
     fn active_chip(&self, ui: &mut Ui) {
-        let (text, color) = if let Some(active_id) = &self.active_theme_id {
+        let p = self.palette();
+        let (text, color, tip) = if let Some(active_id) = &self.active_theme_id {
             let name = self
                 .summaries
                 .iter()
@@ -829,230 +974,484 @@ impl PointerForgeApp {
                 .map(|summary| summary.name.clone())
                 .unwrap_or_else(|| active_id.clone());
             (
-                format!("{} · {name}", self.lang.tr("当前生效", "Active")),
-                SUCCESS,
+                name,
+                p.success,
+                self.lang.tr("当前生效的主题", "Currently active theme"),
             )
         } else {
             (
+                self.lang.tr("系统默认", "System default").to_string(),
+                p.muted,
                 self.lang
-                    .tr("未应用 · 系统默认", "Not applied · system default")
-                    .to_string(),
-                ui.visuals().weak_text_color(),
+                    .tr("当前未应用自定义主题", "No custom theme applied"),
             )
         };
-        egui::Frame::NONE
-            .fill(ui.visuals().widgets.noninteractive.bg_fill)
-            .corner_radius(14)
-            .inner_margin(egui::Margin::symmetric(10, 5))
+        let response = egui::Frame::NONE
+            .fill(p.control)
+            .corner_radius(12)
+            .inner_margin(egui::Margin::symmetric(9, 4))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 4.0, color);
-                    ui.label(RichText::new(text).size(12.0));
+                    let (rect, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 3.5, color);
+                    ui.label(RichText::new(text).size(11.5).color(p.text));
                 });
             });
-    }
-
-    fn status_bar(&mut self, ui: &mut Ui) {
-        egui::Panel::bottom("status_bar")
-            .exact_size(34.0)
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.add_space(6.0);
-                    if let Some(busy) = &self.busy {
-                        ui.spinner();
-                        ui.label(RichText::new(busy).size(12.0));
-                    } else if let Some(status) = self.status.clone() {
-                        let color = match status.kind {
-                            StatusKind::Info => ui.visuals().text_color(),
-                            StatusKind::Success => SUCCESS,
-                            StatusKind::Warning => WARNING,
-                            StatusKind::Error => DANGER,
-                        };
-                        ui.label(RichText::new(status.text).size(12.0).color(color));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("✕").clicked() {
-                                self.status = None;
-                            }
-                        });
-                    } else {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} · {} · {}",
-                                self.capability.platform.display_name(),
-                                self.capability.backend_name,
-                                self.capability.level.label()
-                            ))
-                            .size(12.0)
-                            .color(ui.visuals().weak_text_color()),
-                        );
-                    }
-                });
-            });
+        response.response.on_hover_text(tip);
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
+        let p = self.palette();
+        let icons = self.icons.clone();
+        let mut next_view = None;
         egui::Panel::left("sidebar")
-            .exact_size(190.0)
+            .exact_size(188.0)
             .resizable(false)
+            .frame(
+                egui::Frame::NONE
+                    .fill(p.sidebar)
+                    .inner_margin(egui::Margin::symmetric(10, 10)),
+            )
             .show(ui, |ui| {
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new(self.lang.tr("工作台", "Workspace"))
-                            .size(11.0)
-                            .color(ui.visuals().weak_text_color()),
-                    );
-                });
                 ui.add_space(4.0);
-                if self.nav_button(ui, "▦", self.lang.tr("主题库", "Library"), View::Library) {
-                    self.view = View::Library;
+                if sidebar_item(
+                    ui,
+                    &icons,
+                    p,
+                    Icon::Library,
+                    self.lang.tr("主题库", "Library"),
+                    self.view == View::Library,
+                    true,
+                )
+                .clicked()
+                {
+                    next_view = Some(View::Library);
                 }
+                ui.add_space(2.0);
                 let editor_enabled = self.editor.is_some();
-                ui.add_enabled_ui(editor_enabled, |ui| {
-                    if self.nav_button(ui, "✎", self.lang.tr("编辑器", "Editor"), View::Editor)
-                    {
-                        self.view = View::Editor;
-                    }
-                });
-                if self.nav_button(ui, "⇩", self.lang.tr("导入", "Import"), View::Import) {
-                    self.view = View::Import;
+                if sidebar_item(
+                    ui,
+                    &icons,
+                    p,
+                    Icon::Editor,
+                    self.lang.tr("编辑器", "Editor"),
+                    self.view == View::Editor,
+                    editor_enabled,
+                )
+                .clicked()
+                {
+                    next_view = Some(View::Editor);
                 }
-                if self.nav_button(ui, "⚙", self.lang.tr("设置", "Settings"), View::Settings) {
-                    self.view = View::Settings;
+                ui.add_space(2.0);
+                if sidebar_item(
+                    ui,
+                    &icons,
+                    p,
+                    Icon::Import,
+                    self.lang.tr("导入", "Import"),
+                    self.view == View::Import,
+                    true,
+                )
+                .clicked()
+                {
+                    next_view = Some(View::Import);
                 }
-                ui.add_space(16.0);
-                ui.separator();
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "{} {}",
-                            self.lang.tr("主题", "Themes"),
-                            self.summaries.len()
-                        ))
-                        .size(11.0)
-                        .color(ui.visuals().weak_text_color()),
-                    );
-                });
+                ui.add_space(2.0);
+                if sidebar_item(
+                    ui,
+                    &icons,
+                    p,
+                    Icon::Settings,
+                    self.lang.tr("设置", "Settings"),
+                    self.view == View::Settings,
+                    true,
+                )
+                .clicked()
+                {
+                    next_view = Some(View::Settings);
+                }
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(10.0);
-                        ui.label(
-                            RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                                .size(11.0)
-                                .color(ui.visuals().weak_text_color()),
-                        );
-                    });
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                            .size(11.0)
+                            .color(p.muted),
+                    );
                 });
             });
-    }
-
-    fn nav_button(&self, ui: &mut Ui, icon: &str, label: &str, view: View) -> bool {
-        let selected = self.view == view;
-        let text = format!("  {icon}   {label}");
-        ui.add_sized(
-            [ui.available_width(), 36.0],
-            egui::Button::new(RichText::new(text).size(14.0)).selected(selected),
-        )
-        .clicked()
+        if let Some(view) = next_view {
+            self.view = view;
+        }
     }
 
     fn pending_banner(&mut self, ui: &mut Ui) {
         let Some(pending) = self.pending.clone() else {
             return;
         };
+        let p = self.palette();
+        let icons = self.icons.clone();
+        let mut restore = false;
         egui::Frame::NONE
-            .fill(Color32::from_rgba_unmultiplied(251, 191, 36, 28))
-            .corner_radius(8)
+            .fill(p.warning.gamma_multiply(0.12))
+            .stroke(Stroke::new(1.0, p.warning.gamma_multiply(0.35)))
+            .corner_radius(10)
             .inner_margin(egui::Margin::symmetric(12, 8))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                    paint_icon(
+                        &icons,
+                        ui.painter(),
+                        ui.ctx(),
+                        rect,
+                        Icon::Warning,
+                        p.warning,
+                    );
                     ui.label(
                         RichText::new(format!(
-                            "⚠ {} '{}' ({}) · {}",
+                            "{} '{}'",
                             self.lang.tr("上次应用未完成：", "Unfinished apply:"),
-                            pending.theme_name,
-                            pending.backend,
-                            pending.phase
+                            pending.theme_name
                         ))
-                        .color(WARNING),
-                    );
+                        .size(12.5)
+                        .color(p.text),
+                    )
+                    .on_hover_text(format!("{} · {}", pending.backend, pending.phase));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add_enabled(
-                                self.busy.is_none(),
-                                egui::Button::new(self.lang.tr("恢复", "Restore")),
-                            )
-                            .clicked()
+                        if icon_label_button(
+                            ui,
+                            &icons,
+                            p,
+                            Icon::Restore,
+                            self.lang.tr("恢复", "Restore"),
+                            ButtonStyle::Secondary,
+                            self.busy.is_none(),
+                        )
+                        .clicked()
                         {
-                            self.start_restore();
+                            restore = true;
                         }
                     });
                 });
             });
         ui.add_space(8.0);
+        if restore {
+            self.request_restore();
+        }
+    }
+
+    fn discard_editor_changes(&mut self) {
+        let id = self.editor.as_ref().map(|editor| editor.theme.id.clone());
+        if let Some(id) = id {
+            if let Ok(theme) = self.store.load(&id) {
+                let selected_role = theme.roles.keys().next().copied().unwrap_or(RoleId::Arrow);
+                self.editor = Some(EditorState {
+                    theme,
+                    selected_role,
+                    selected_variant: 0,
+                    dirty: false,
+                });
+            } else {
+                self.editor = None;
+            }
+        }
+        self.view = View::Library;
+    }
+
+    fn toast(&mut self, ctx: &Context) {
+        let Some(status) = self.status.clone() else {
+            return;
+        };
+        let p = self.palette();
+        let icons = self.icons.clone();
+        let (icon, color) = match status.kind {
+            StatusKind::Info => (Icon::Info, p.accent),
+            StatusKind::Success => (Icon::Check, p.success),
+            StatusKind::Warning => (Icon::Warning, p.warning),
+            StatusKind::Error => (Icon::Error, p.danger),
+        };
+        let mut dismiss = false;
+        egui::Area::new(egui::Id::unique("pf_toast"))
+            .anchor(Align2::RIGHT_BOTTOM, vec2(-18.0, -18.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(p.card)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(12)
+                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .shadow(egui::Shadow {
+                        offset: [0, 4],
+                        blur: 16,
+                        spread: 0,
+                        color: Color32::from_black_alpha(if p.dark { 90 } else { 40 }),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_max_width(420.0);
+                        ui.horizontal(|ui| {
+                            let (rect, _) =
+                                ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                            paint_icon(&icons, ui.painter(), ui.ctx(), rect, icon, color);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&status.text).size(12.5).color(p.text),
+                                )
+                                .wrap(),
+                            );
+                            if icon_button(ui, &icons, p, Icon::Close, ButtonStyle::Ghost, true)
+                                .clicked()
+                            {
+                                dismiss = true;
+                            }
+                        });
+                    });
+            });
+        if dismiss {
+            self.status = None;
+        }
+    }
+
+    fn confirm_modal(&mut self, ctx: &Context) {
+        let Some(action) = self.confirm.clone() else {
+            return;
+        };
+        let p = self.palette();
+        let icons = self.icons.clone();
+        let mut result: Option<bool> = None;
+        let mut save_and_leave = false;
+        let (title, message, confirm_label, danger, allow_save) = match &action {
+            ConfirmAction::DeleteTheme { name, .. } => (
+                self.lang.tr("删除主题？", "Delete theme?").to_string(),
+                format!(
+                    "{} “{}” {}",
+                    self.lang.tr("确定要删除", "Delete"),
+                    name,
+                    self.lang
+                        .tr("吗？此操作无法撤销。", "? This cannot be undone.")
+                ),
+                self.lang.tr("删除", "Delete").to_string(),
+                true,
+                false,
+            ),
+            ConfirmAction::RestoreBackup => (
+                self.lang
+                    .tr("恢复系统光标？", "Restore system cursor?")
+                    .to_string(),
+                self.lang
+                    .tr(
+                        "将恢复最近一次应用前的系统光标设置。",
+                        "This restores the cursor settings from before the last apply.",
+                    )
+                    .to_string(),
+                self.lang.tr("恢复", "Restore").to_string(),
+                false,
+                false,
+            ),
+            ConfirmAction::RemoveRole { role } => {
+                let label = match self.lang {
+                    Lang::Zh => role.label_zh(),
+                    Lang::En => role.label_en(),
+                };
+                (
+                    self.lang.tr("移除角色？", "Remove role?").to_string(),
+                    format!(
+                        "{} “{}” {}",
+                        self.lang.tr("确定要移除", "Remove"),
+                        label,
+                        self.lang.tr("的素材吗？", " artwork?")
+                    ),
+                    self.lang.tr("移除", "Remove").to_string(),
+                    true,
+                    false,
+                )
+            }
+            ConfirmAction::LeaveEditor => (
+                self.lang
+                    .tr("放弃未保存的更改？", "Discard unsaved changes?")
+                    .to_string(),
+                self.lang
+                    .tr(
+                        "当前主题有未保存的修改。",
+                        "The current theme has unsaved changes.",
+                    )
+                    .to_string(),
+                self.lang.tr("放弃更改", "Discard").to_string(),
+                true,
+                true,
+            ),
+        };
+        let response = egui::Modal::new(egui::Id::unique("confirm_modal"))
+            .backdrop_color(p.overlay)
+            .frame(
+                egui::Frame::NONE
+                    .fill(p.card)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(14)
+                    .inner_margin(egui::Margin::same(20)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                ui.label(RichText::new(title).strong().size(16.0).color(p.text));
+                ui.add_space(6.0);
+                ui.label(RichText::new(message).size(12.5).color(p.muted));
+                ui.add_space(16.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if allow_save
+                        && icon_label_button(
+                            ui,
+                            &icons,
+                            p,
+                            Icon::Save,
+                            self.lang.tr("保存并返回", "Save & leave"),
+                            ButtonStyle::Primary,
+                            true,
+                        )
+                        .clicked()
+                    {
+                        save_and_leave = true;
+                    }
+                    if icon_label_button(
+                        ui,
+                        &icons,
+                        p,
+                        if danger { Icon::Trash } else { Icon::Check },
+                        &confirm_label,
+                        if danger {
+                            ButtonStyle::Danger
+                        } else {
+                            ButtonStyle::Primary
+                        },
+                        true,
+                    )
+                    .clicked()
+                    {
+                        result = Some(true);
+                    }
+                    if icon_label_button(
+                        ui,
+                        &icons,
+                        p,
+                        Icon::Close,
+                        self.lang.tr("取消", "Cancel"),
+                        ButtonStyle::Secondary,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        result = Some(false);
+                    }
+                });
+            });
+        if response.should_close() && result.is_none() && !save_and_leave {
+            result = Some(false);
+        }
+        if save_and_leave {
+            if self.save_editor() {
+                self.view = View::Library;
+            }
+            self.confirm = None;
+            return;
+        }
+        match result {
+            Some(true) => {
+                self.confirm = None;
+                match action {
+                    ConfirmAction::DeleteTheme { id, .. } => self.delete_theme_now(&id),
+                    ConfirmAction::RestoreBackup => self.start_restore(),
+                    ConfirmAction::RemoveRole { .. } => self.remove_selected_role(),
+                    ConfirmAction::LeaveEditor => self.discard_editor_changes(),
+                }
+            }
+            Some(false) => self.confirm = None,
+            None => {}
+        }
     }
 
     fn library_view(&mut self, ui: &mut Ui) {
+        let p = self.palette();
+        let icons = self.icons.clone();
+        let mut new_theme = false;
+        let mut import = false;
         ui.horizontal(|ui| {
-            ui.heading(self.lang.tr("主题库", "Theme Library"));
+            ui.label(
+                RichText::new(self.lang.tr("主题库", "Theme Library"))
+                    .strong()
+                    .size(22.0)
+                    .color(p.text),
+            );
+            ui.add_space(4.0);
+            self.capability_chip(ui);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .button(format!("＋ {}", self.lang.tr("新建主题", "New theme")))
-                    .clicked()
+                if icon_label_button(
+                    ui,
+                    &icons,
+                    p,
+                    Icon::Plus,
+                    self.lang.tr("新建主题", "New theme"),
+                    ButtonStyle::Primary,
+                    true,
+                )
+                .clicked()
                 {
-                    self.new_theme();
+                    new_theme = true;
                 }
-                if ui
-                    .button(format!("⇩ {}", self.lang.tr("导入主题", "Import")))
-                    .clicked()
+                if icon_label_button(
+                    ui,
+                    &icons,
+                    p,
+                    Icon::Import,
+                    self.lang.tr("导入", "Import"),
+                    ButtonStyle::Secondary,
+                    true,
+                )
+                .clicked()
                 {
-                    self.pick_import_file();
-                }
-                if ui
-                    .button(format!("★ {}", self.lang.tr("示例主题", "Sample")))
-                    .clicked()
-                {
-                    self.create_sample();
+                    import = true;
                 }
             });
         });
-        ui.add_space(6.0);
-        self.capability_card(ui);
         ui.add_space(10.0);
+        if new_theme {
+            self.new_theme();
+            return;
+        }
+        if import {
+            self.pick_import_file();
+            return;
+        }
 
         if self.summaries.is_empty() {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            card(ui, p, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.add_space(24.0);
-                    ui.label(RichText::new("◆").size(42.0).color(ACCENT));
+                    ui.add_space(28.0);
+                    empty_state_icon(ui, &icons, p, Icon::Cursor, 40.0);
+                    ui.add_space(6.0);
                     ui.label(
-                        RichText::new(self.lang.tr("主题库还是空的", "Your library is empty"))
+                        RichText::new(self.lang.tr("主题库为空", "No themes yet"))
                             .strong()
-                            .size(18.0),
+                            .size(16.0)
+                            .color(p.text),
                     );
-                    ui.label(
-                        self.lang.tr(
-                            "导入 .cur/.ani、Xcursor 主题、图片或 .pforge 主题包，或先创建示例主题。",
-                            "Import .cur/.ani files, an Xcursor theme, images, or a .pforge package, or start with the sample theme.",
-                        ),
-                    );
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button(self.lang.tr("导入主题", "Import theme")).clicked() {
-                            self.pick_import_file();
-                        }
-                        if ui.button(self.lang.tr("创建示例主题", "Create sample theme")).clicked() {
-                            self.create_sample();
-                        }
-                    });
-                    ui.add_space(24.0);
+                    ui.add_space(10.0);
+                    if icon_label_button(
+                        ui,
+                        &icons,
+                        p,
+                        Icon::Plus,
+                        self.lang.tr("新建主题", "New theme"),
+                        ButtonStyle::Primary,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        new_theme = true;
+                    }
+                    ui.add_space(28.0);
                 });
             });
+            if new_theme {
+                self.new_theme();
+            }
             return;
         }
 
@@ -1063,185 +1462,213 @@ impl PointerForgeApp {
             .show(ui, |ui| {
                 for summary in summaries {
                     self.theme_card(ui, &summary);
-                    ui.add_space(8.0);
+                    ui.add_space(10.0);
                 }
             });
     }
 
-    fn capability_card(&self, ui: &mut Ui) {
-        let level_color = level_color(self.capability.level);
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                egui::Frame::NONE
-                    .fill(level_color.gamma_multiply(0.18))
-                    .corner_radius(6)
-                    .inner_margin(egui::Margin::symmetric(8, 4))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(self.capability.level.label())
-                                .strong()
-                                .color(level_color),
-                        );
-                    });
-                ui.label(
-                    RichText::new(format!(
-                        "{} · {}",
-                        self.capability.platform.display_name(),
-                        self.capability.backend_name
-                    ))
-                    .strong(),
-                );
-                if !self.capability.available {
-                    ui.label(RichText::new(self.lang.tr("不可用", "Unavailable")).color(DANGER));
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.capability.level == SupportLevel::L3 {
-                        ui.label(
-                            RichText::new(self.lang.tr("仅编辑/导出", "Edit/export only"))
-                                .color(WARNING),
-                        );
-                    }
+    fn capability_chip(&self, ui: &mut Ui) {
+        let p = self.palette();
+        let icons = self.icons.clone();
+        let color = level_color(p, self.capability.level);
+        let label = format!(
+            "{} · {}",
+            self.capability.level.label(),
+            self.capability.platform.display_name()
+        );
+        let mut hover = format!(
+            "{} · {}",
+            self.capability.platform.display_name(),
+            self.capability.backend_name
+        );
+        if !self.capability.details.is_empty() {
+            hover.push('\n');
+            hover.push_str(&self.capability.details);
+        }
+        for limitation in &self.capability.limitations {
+            hover.push('\n');
+            hover.push_str("• ");
+            hover.push_str(limitation);
+        }
+        let response = egui::Frame::NONE
+            .fill(color.gamma_multiply(0.14))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                    paint_icon(&icons, ui.painter(), ui.ctx(), rect, Icon::Info, color);
+                    ui.label(RichText::new(label).size(11.5).strong().color(color));
                 });
             });
-            ui.add_space(2.0);
-            ui.label(RichText::new(&self.capability.details).size(12.5));
-            if !self.capability.limitations.is_empty() {
-                egui::CollapsingHeader::new(
-                    self.lang
-                        .tr("平台限制与说明", "Platform notes & limitations"),
-                )
-                .id_salt("capability_limitations")
-                .show(ui, |ui| {
-                    for limitation in &self.capability.limitations {
-                        ui.label(format!("• {limitation}"));
-                    }
-                });
-            }
-        });
+        response.response.on_hover_text(hover);
     }
 
     fn theme_card(&mut self, ui: &mut Ui, summary: &ThemeSummary) {
+        let p = self.palette();
+        let icons = self.icons.clone();
         let active = self.active_theme_id.as_deref() == Some(summary.id.as_str());
         let texture_id = self.library_preview(ui.ctx(), &summary.id);
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (thumb_rect, _) = ui.allocate_exact_size(vec2(76.0, 76.0), Sense::hover());
-                let painter = ui.painter_at(thumb_rect);
-                painter.rect_filled(thumb_rect, 10, ui.visuals().extreme_bg_color);
-                painter.rect_stroke(
-                    thumb_rect,
-                    10,
-                    Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
-                    egui::StrokeKind::Inside,
-                );
-                if let Some(texture_id) = texture_id {
-                    painter.image(
-                        texture_id,
-                        thumb_rect.shrink(10.0),
-                        egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                        Color32::WHITE,
+        let mut action: Option<ThemeAction> = None;
+        let border = if active { p.accent } else { p.border };
+        egui::Frame::NONE
+            .fill(p.card)
+            .stroke(Stroke::new(1.0, border))
+            .corner_radius(12)
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (thumb_rect, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
+                    let painter = ui.painter_at(thumb_rect);
+                    painter.rect_filled(thumb_rect, 10.0, p.control);
+                    painter.rect_stroke(
+                        thumb_rect,
+                        10.0,
+                        Stroke::new(1.0, p.border),
+                        egui::StrokeKind::Inside,
                     );
-                } else {
-                    painter.text(
-                        thumb_rect.center(),
-                        Align2::CENTER_CENTER,
-                        "↖",
-                        FontId::proportional(30.0),
-                        ACCENT,
-                    );
-                }
-                ui.add_space(6.0);
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&summary.name).strong().size(16.0));
-                        if active {
-                            ui.label(
-                                RichText::new(format!("● {}", self.lang.tr("当前生效", "Active")))
-                                    .color(SUCCESS)
-                                    .size(12.0),
-                            );
-                        }
-                        if summary.animated {
-                            ui.label(
-                                RichText::new(self.lang.tr("动画", "Animated"))
-                                    .color(ACCENT)
-                                    .size(12.0),
-                            );
-                        }
-                    });
-                    ui.label(
-                        RichText::new(format!(
-                            "{} · {} {} · {} {}",
-                            summary.id,
-                            summary.role_count,
-                            self.lang.tr("个角色", "roles"),
-                            summary.frame_count,
-                            self.lang.tr("帧", "frames")
-                        ))
-                        .size(12.0)
-                        .color(ui.visuals().weak_text_color()),
-                    );
-                    if let Some(author) = &summary.author {
-                        ui.label(
-                            RichText::new(format!("{}: {author}", self.lang.tr("作者", "Author")))
-                                .size(11.5)
-                                .color(ui.visuals().weak_text_color()),
+                    if let Some(texture_id) = texture_id {
+                        painter.image(
+                            texture_id,
+                            thumb_rect.shrink(8.0),
+                            egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    } else {
+                        paint_icon(
+                            &icons,
+                            &painter,
+                            ui.ctx(),
+                            thumb_rect.shrink(18.0),
+                            Icon::Cursor,
+                            p.muted,
                         );
                     }
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .button(format!("✎ {}", self.lang.tr("打开编辑", "Edit")))
-                            .clicked()
-                        {
-                            self.load_editor(&summary.id);
-                        }
-                        if ui
-                            .add_enabled(
-                                self.can_apply(),
-                                egui::Button::new(format!("▶ {}", self.lang.tr("应用", "Apply"))),
-                            )
-                            .on_disabled_hover_text(self.lang.tr(
-                                "当前平台仅支持编辑/导出，或正在执行其他操作",
-                                "This platform is edit/export only, or another task is running",
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(&summary.name)
+                                    .strong()
+                                    .size(15.0)
+                                    .color(p.text),
+                            );
+                            if active {
+                                badge(ui, p, self.lang.tr("当前生效", "Active"), p.success);
+                            }
+                            if summary.animated {
+                                badge(ui, p, self.lang.tr("动画", "Animated"), p.accent);
+                            }
+                        });
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "{} {} · {} {}",
+                                summary.role_count,
+                                self.lang.tr("个角色", "roles"),
+                                summary.frame_count,
+                                self.lang.tr("帧", "frames")
                             ))
+                            .size(12.0)
+                            .color(p.muted),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(ui, &icons, p, Icon::Trash, ButtonStyle::DangerGhost, true)
+                            .on_hover_text(self.lang.tr("删除", "Delete"))
                             .clicked()
                         {
-                            self.apply_from_library(&summary.id);
+                            action = Some(ThemeAction::Delete(
+                                summary.id.clone(),
+                                summary.name.clone(),
+                            ));
                         }
-                        if ui
-                            .button(format!("⇧ {}", self.lang.tr("导出", "Export")))
+                        if icon_button(ui, &icons, p, Icon::Upload, ButtonStyle::Ghost, true)
+                            .on_hover_text(self.lang.tr("导出", "Export"))
                             .clicked()
                         {
-                            self.export_theme(&summary.id);
+                            action = Some(ThemeAction::Export(summary.id.clone()));
                         }
-                        if ui
-                            .button(format!("🗑 {}", self.lang.tr("删除", "Delete")))
-                            .clicked()
+                        if icon_label_button(
+                            ui,
+                            &icons,
+                            p,
+                            Icon::Play,
+                            self.lang.tr("应用", "Apply"),
+                            ButtonStyle::Primary,
+                            self.can_apply(),
+                        )
+                        .on_hover_text(self.lang.tr("应用主题", "Apply theme"))
+                        .clicked()
                         {
-                            self.delete_theme(&summary.id);
+                            action = Some(ThemeAction::Apply(summary.id.clone()));
+                        }
+                        if icon_label_button(
+                            ui,
+                            &icons,
+                            p,
+                            Icon::Editor,
+                            self.lang.tr("编辑", "Edit"),
+                            ButtonStyle::Secondary,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            action = Some(ThemeAction::Edit(summary.id.clone()));
                         }
                     });
                 });
             });
-        });
+        match action {
+            Some(ThemeAction::Edit(id)) => self.load_editor(&id),
+            Some(ThemeAction::Apply(id)) => self.apply_from_library(&id),
+            Some(ThemeAction::Export(id)) => self.export_theme(&id),
+            Some(ThemeAction::Delete(id, name)) => self.delete_theme(&id, &name),
+            None => {}
+        }
     }
 
     fn editor_view(&mut self, ui: &mut Ui) {
         if self.editor.is_none() {
-            ui.vertical_centered(|ui| {
-                ui.add_space(60.0);
-                ui.label(self.lang.tr("还没有打开的主题。", "No theme is open."));
-                if ui
-                    .button(self.lang.tr("返回主题库", "Back to library"))
+            let p = self.palette();
+            let icons = self.icons.clone();
+            let mut back = false;
+            card(ui, p, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(40.0);
+                    empty_state_icon(ui, &icons, p, Icon::Editor, 36.0);
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(self.lang.tr("还没有打开的主题", "No theme is open"))
+                            .strong()
+                            .size(16.0)
+                            .color(p.text),
+                    );
+                    ui.add_space(10.0);
+                    if icon_label_button(
+                        ui,
+                        &icons,
+                        p,
+                        Icon::Back,
+                        self.lang.tr("返回主题库", "Back to library"),
+                        ButtonStyle::Secondary,
+                        true,
+                    )
                     .clicked()
-                {
-                    self.view = View::Library;
-                }
+                    {
+                        back = true;
+                    }
+                    ui.add_space(40.0);
+                });
             });
+            if back {
+                self.view = View::Library;
+            }
             return;
         }
 
+        let p = self.palette();
+        let icons = self.icons.clone();
         let (theme_id, theme_name, dirty) = {
             let editor = self.editor.as_ref().unwrap();
             (
@@ -1250,50 +1677,83 @@ impl PointerForgeApp {
                 editor.dirty,
             )
         };
+        let can_apply = self.can_apply();
+        let mut header_action: Option<EditorHeaderAction> = None;
         ui.horizontal(|ui| {
-            if ui
-                .button(format!("← {}", self.lang.tr("主题库", "Library")))
+            if icon_button(ui, &icons, p, Icon::Back, ButtonStyle::Ghost, true)
+                .on_hover_text(self.lang.tr("返回主题库", "Back to library"))
                 .clicked()
             {
-                self.view = View::Library;
+                header_action = Some(EditorHeaderAction::Back);
             }
-            ui.heading(&theme_name);
+            ui.label(RichText::new(&theme_name).strong().size(20.0).color(p.text));
             if dirty {
-                ui.label(
-                    RichText::new(self.lang.tr("● 未保存", "● Unsaved"))
-                        .color(WARNING)
-                        .size(12.0),
-                );
+                badge(ui, p, self.lang.tr("未保存", "Unsaved"), p.warning);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add_enabled(
-                        self.can_apply(),
-                        egui::Button::new(format!("▶ {}", self.lang.tr("应用", "Apply"))),
-                    )
-                    .on_disabled_hover_text(self.lang.tr(
-                        "当前平台仅支持编辑/导出，或正在执行其他操作",
-                        "This platform is edit/export only, or another task is running",
-                    ))
-                    .clicked()
+                if icon_label_button(
+                    ui,
+                    &icons,
+                    p,
+                    Icon::Play,
+                    self.lang.tr("应用", "Apply"),
+                    ButtonStyle::Primary,
+                    can_apply,
+                )
+                .on_hover_text(self.lang.tr("应用主题", "Apply theme"))
+                .clicked()
                 {
-                    self.apply_from_editor();
+                    header_action = Some(EditorHeaderAction::Apply);
                 }
-                if ui
-                    .button(format!("⇧ {}", self.lang.tr("导出", "Export")))
-                    .clicked()
+                if icon_label_button(
+                    ui,
+                    &icons,
+                    p,
+                    Icon::Upload,
+                    self.lang.tr("导出", "Export"),
+                    ButtonStyle::Secondary,
+                    true,
+                )
+                .clicked()
                 {
-                    self.export_theme(&theme_id);
+                    header_action = Some(EditorHeaderAction::Export);
                 }
-                if ui
-                    .button(format!("💾 {}", self.lang.tr("保存", "Save")))
-                    .clicked()
+                if icon_label_button(
+                    ui,
+                    &icons,
+                    p,
+                    Icon::Save,
+                    self.lang.tr("保存", "Save"),
+                    ButtonStyle::Secondary,
+                    true,
+                )
+                .clicked()
                 {
-                    self.save_editor();
+                    header_action = Some(EditorHeaderAction::Save);
                 }
             });
         });
-        ui.separator();
+        ui.add_space(6.0);
+        match header_action {
+            Some(EditorHeaderAction::Back) => {
+                if dirty {
+                    self.confirm = Some(ConfirmAction::LeaveEditor);
+                } else {
+                    self.view = View::Library;
+                }
+                return;
+            }
+            Some(EditorHeaderAction::Save) => {
+                self.save_editor();
+            }
+            Some(EditorHeaderAction::Export) => {
+                self.export_theme(&theme_id);
+            }
+            Some(EditorHeaderAction::Apply) => {
+                self.apply_from_editor();
+            }
+            None => {}
+        }
 
         let lang = self.lang;
         let preview = &mut self.preview;
@@ -1302,21 +1762,18 @@ impl PointerForgeApp {
         };
         let mut action: Option<EditorAction> = None;
         let available = ui.available_size();
-        let role_width = 220.0;
-        let inspector_width = 292.0;
-        let center_width = (available.x - role_width - inspector_width - 28.0).max(300.0);
+        let role_width = 190.0;
+        let inspector_width = 270.0;
+        let gap = 12.0;
+        let center_width = (available.x - role_width - inspector_width - gap * 2.0).max(280.0);
 
-        ui.horizontal(|ui| {
+        ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(
                 vec2(role_width, available.y),
                 Layout::top_down(Align::Min),
                 |ui| {
-                    ui.label(
-                        RichText::new(lang.tr("角色（17）", "Roles (17)"))
-                            .strong()
-                            .size(13.0),
-                    );
-                    ui.add_space(4.0);
+                    section_title(ui, p, lang.tr("角色", "Roles"));
+                    ui.add_space(2.0);
                     ScrollArea::vertical()
                         .id_salt("role_list")
                         .auto_shrink([false, false])
@@ -1328,27 +1785,50 @@ impl PointerForgeApp {
                                     Lang::Zh => role.label_zh(),
                                     Lang::En => role.label_en(),
                                 };
-                                let status = if custom {
-                                    lang.tr("已自定义", "custom")
-                                } else {
-                                    lang.tr("继承系统", "system")
-                                };
-                                let text = format!("{label}\n{} · {status}", role.as_str());
-                                let button = egui::Button::new(RichText::new(text).size(12.5))
-                                    .selected(selected);
-                                if ui
-                                    .add_sized([ui.available_width(), 42.0], button)
-                                    .on_hover_text(role.as_str())
-                                    .clicked()
-                                {
+                                let (rect, response) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 32.0),
+                                    Sense::click(),
+                                );
+                                let hovered = response.hovered();
+                                let painter = ui.painter_at(rect);
+                                if selected {
+                                    painter.rect_filled(rect, 7.0, p.accent);
+                                } else if hovered {
+                                    painter.rect_filled(rect, 7.0, p.control_hover);
+                                }
+                                let fg = if selected { Color32::WHITE } else { p.text };
+                                let galley = ui.painter().layout_no_wrap(
+                                    label.to_string(),
+                                    FontId::proportional(13.0),
+                                    fg,
+                                );
+                                painter.galley(
+                                    pos2(
+                                        rect.left() + 10.0,
+                                        rect.center().y - galley.size().y / 2.0,
+                                    ),
+                                    galley,
+                                    fg,
+                                );
+                                if custom {
+                                    let dot_color =
+                                        if selected { Color32::WHITE } else { p.accent };
+                                    painter.circle_filled(
+                                        pos2(rect.right() - 12.0, rect.center().y),
+                                        3.0,
+                                        dot_color,
+                                    );
+                                }
+                                if response.clicked() {
                                     editor.selected_role = role;
                                     editor.selected_variant = 0;
                                 }
+                                response.on_hover_text(role.as_str());
                             }
                         });
                 },
             );
-            ui.separator();
+            ui.add_space(gap);
             ui.allocate_ui_with_layout(
                 vec2(center_width, available.y),
                 Layout::top_down(Align::Min),
@@ -1359,43 +1839,49 @@ impl PointerForgeApp {
                         Lang::En => role.label_en(),
                     };
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(role_label).strong().size(15.0));
+                        ui.label(RichText::new(role_label).strong().size(15.0).color(p.text));
                         ui.label(
                             RichText::new(role.as_str())
                                 .monospace()
-                                .size(12.0)
-                                .color(ui.visuals().weak_text_color()),
+                                .size(11.5)
+                                .color(p.muted),
                         );
                     });
                     ui.add_space(4.0);
                     if !editor.theme.roles.contains_key(&role) {
-                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                        card(ui, p, |ui| {
                             ui.vertical_centered(|ui| {
-                                ui.add_space(40.0);
-                                ui.label(RichText::new("＋").size(36.0).color(ACCENT));
-                                ui.label(
-                                    RichText::new(lang.tr(
-                                        "该角色尚未自定义，将继承系统默认指针。",
-                                        "This role is not customized and will inherit the system cursor.",
-                                    ))
-                                    .strong(),
-                                );
-                                ui.label(
-                                    RichText::new(lang.tr(
-                                        "导入 PNG / GIF / SVG 作为该角色的素材。",
-                                        "Import a PNG, GIF, or SVG as this role's artwork.",
-                                    ))
-                                    .size(12.0)
-                                    .color(ui.visuals().weak_text_color()),
-                                );
+                                ui.add_space(48.0);
+                                empty_state_icon(ui, &icons, p, Icon::Image, 36.0);
                                 ui.add_space(8.0);
-                                if ui
-                                    .button(format!("⇩ {}", lang.tr("导入图片替换", "Replace with image")))
-                                    .clicked()
+                                ui.label(
+                                    RichText::new(lang.tr("未自定义", "Not customized"))
+                                        .strong()
+                                        .size(15.0)
+                                        .color(p.text),
+                                );
+                                ui.label(
+                                    RichText::new(
+                                        lang.tr("将继承系统默认指针", "Inherits the system cursor"),
+                                    )
+                                    .size(12.0)
+                                    .color(p.muted),
+                                );
+                                ui.add_space(10.0);
+                                if icon_label_button(
+                                    ui,
+                                    &icons,
+                                    p,
+                                    Icon::Image,
+                                    lang.tr("导入图片", "Import image"),
+                                    ButtonStyle::Primary,
+                                    true,
+                                )
+                                .clicked()
                                 {
                                     action = Some(EditorAction::ReplaceImage);
                                 }
-                                ui.add_space(40.0);
+                                ui.add_space(48.0);
                             });
                         });
                     } else {
@@ -1406,7 +1892,11 @@ impl PointerForgeApp {
                         let variant_idx = editor.selected_variant;
                         let (frame_idx, next_delay) = {
                             let variant = &editor.theme.roles[&role].variants[variant_idx];
-                            PreviewState::current_frame(variant, preview.playing, ui.input(|i| i.time))
+                            PreviewState::current_frame(
+                                variant,
+                                preview.playing,
+                                ui.input(|i| i.time),
+                            )
                         };
                         if let Some(delay) = next_delay {
                             ui.ctx().request_repaint_after(delay);
@@ -1435,48 +1925,72 @@ impl PointerForgeApp {
                                 }
                             }
                         }
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(lang.tr("背景", "Background")).size(12.0));
-                            for (bg, label) in [
-                                (PreviewBackground::Checker, lang.tr("棋盘", "Checker")),
-                                (PreviewBackground::Light, lang.tr("浅色", "Light")),
-                                (PreviewBackground::Dark, lang.tr("深色", "Dark")),
-                            ] {
-                                if ui
-                                    .selectable_label(preview.background == bg, label)
-                                    .clicked()
-                                {
-                                    preview.background = bg;
-                                }
+                            let mut bg = preview.background;
+                            if segmented(
+                                ui,
+                                p,
+                                &[
+                                    (PreviewBackground::Checker, lang.tr("棋盘", "Checker")),
+                                    (PreviewBackground::Light, lang.tr("浅色", "Light")),
+                                    (PreviewBackground::Dark, lang.tr("深色", "Dark")),
+                                ],
+                                &mut bg,
+                            ) {
+                                preview.background = bg;
                             }
-                            ui.separator();
-                            ui.label(RichText::new(lang.tr("缩放", "Zoom")).size(12.0));
-                            for zoom in [1.0f32, 2.0, 4.0] {
-                                if ui
-                                    .selectable_label(
-                                        (preview.zoom - zoom).abs() < 0.01,
-                                        format!("{}x", zoom as u32),
-                                    )
-                                    .clicked()
-                                {
-                                    preview.zoom = zoom;
-                                }
+                            ui.add_space(4.0);
+                            let mut zoom = preview.zoom;
+                            if segmented(
+                                ui,
+                                p,
+                                &[(1.0f32, "1x"), (2.0, "2x"), (4.0, "4x")],
+                                &mut zoom,
+                            ) {
+                                preview.zoom = zoom;
                             }
-                            ui.separator();
-                            ui.checkbox(&mut preview.show_hotspot, lang.tr("热点", "Hotspot"));
-                            if ui
-                                .button(if preview.playing {
-                                    format!("⏸ {}", lang.tr("暂停", "Pause"))
+                            ui.add_space(4.0);
+                            if icon_button(
+                                ui,
+                                &icons,
+                                p,
+                                if preview.playing {
+                                    Icon::Pause
                                 } else {
-                                    format!("▶ {}", lang.tr("播放", "Play"))
-                                })
-                                .clicked()
+                                    Icon::Play
+                                },
+                                ButtonStyle::Secondary,
+                                true,
+                            )
+                            .on_hover_text(if preview.playing {
+                                lang.tr("暂停", "Pause")
+                            } else {
+                                lang.tr("播放", "Play")
+                            })
+                            .clicked()
                             {
                                 preview.playing = !preview.playing;
                             }
+                            if icon_button(
+                                ui,
+                                &icons,
+                                p,
+                                Icon::Hotspot,
+                                if preview.show_hotspot {
+                                    ButtonStyle::Secondary
+                                } else {
+                                    ButtonStyle::Ghost
+                                },
+                                true,
+                            )
+                            .on_hover_text(lang.tr("显示热点", "Show hotspot"))
+                            .clicked()
+                            {
+                                preview.show_hotspot = !preview.show_hotspot;
+                            }
                         });
-                        ui.add_space(2.0);
+                        ui.add_space(4.0);
                         let variant = &editor.theme.roles[&role].variants[variant_idx];
                         let total_ms: u32 = variant
                             .frames
@@ -1485,24 +1999,22 @@ impl PointerForgeApp {
                             .sum();
                         ui.label(
                             RichText::new(format!(
-                                "{} {}px · {} {} · {} {} · {} {}ms · {}",
-                                lang.tr("尺寸", "Size"),
+                                "{}px · {} ({}, {}) · {} {} · {}ms",
                                 variant.size_px,
                                 lang.tr("热点", "Hotspot"),
-                                format!("({}, {})", variant.hotspot.0, variant.hotspot.1),
-                                lang.tr("帧", "Frames"),
+                                variant.hotspot.0,
+                                variant.hotspot.1,
                                 variant.frames.len(),
-                                lang.tr("时长", "Duration"),
-                                total_ms,
-                                lang.tr("点击画布可设置热点", "Click the canvas to set the hotspot")
+                                lang.tr("帧", "frames"),
+                                total_ms
                             ))
-                            .size(12.0)
-                            .color(ui.visuals().weak_text_color()),
+                            .size(11.5)
+                            .color(p.muted),
                         );
                     }
                 },
             );
-            ui.separator();
+            ui.add_space(gap);
             ui.allocate_ui_with_layout(
                 vec2(inspector_width, available.y),
                 Layout::top_down(Align::Min),
@@ -1511,19 +2023,23 @@ impl PointerForgeApp {
                         .id_salt("inspector")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            ui.label(RichText::new(lang.tr("主题信息", "Theme")).strong().size(13.0));
-                            ui.label(RichText::new(lang.tr("名称", "Name")).size(11.5));
+                            section_title(ui, p, lang.tr("主题信息", "Theme"));
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(lang.tr("名称", "Name"))
+                                    .size(11.0)
+                                    .color(p.muted),
+                            );
                             if ui.text_edit_singleline(&mut editor.theme.name).changed() {
                                 editor.dirty = true;
                             }
+                            ui.add_space(4.0);
                             ui.label(
-                                RichText::new(format!("ID: {}", editor.theme.id))
-                                    .monospace()
+                                RichText::new(lang.tr("作者", "Author"))
                                     .size(11.0)
-                                    .color(ui.visuals().weak_text_color()),
+                                    .color(p.muted),
                             );
                             let mut author = editor.theme.author.clone().unwrap_or_default();
-                            ui.label(RichText::new(lang.tr("作者", "Author")).size(11.5));
                             if ui.text_edit_singleline(&mut author).changed() {
                                 editor.theme.author = if author.trim().is_empty() {
                                     None
@@ -1532,8 +2048,13 @@ impl PointerForgeApp {
                                 };
                                 editor.dirty = true;
                             }
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(lang.tr("许可", "License"))
+                                    .size(11.0)
+                                    .color(p.muted),
+                            );
                             let mut license = editor.theme.license.clone().unwrap_or_default();
-                            ui.label(RichText::new(lang.tr("许可", "License")).size(11.5));
                             if ui.text_edit_singleline(&mut license).changed() {
                                 editor.theme.license = if license.trim().is_empty() {
                                     None
@@ -1542,32 +2063,40 @@ impl PointerForgeApp {
                                 };
                                 editor.dirty = true;
                             }
-
-                            ui.add_space(8.0);
-                            ui.separator();
                             ui.add_space(4.0);
-                            let role = editor.selected_role;
                             ui.label(
-                                RichText::new(format!(
-                                    "{} · {}",
-                                    lang.tr("角色属性", "Role"),
-                                    role.as_str()
-                                ))
-                                .strong()
-                                .size(13.0),
+                                RichText::new(format!("ID: {}", editor.theme.id))
+                                    .monospace()
+                                    .size(10.5)
+                                    .color(p.muted),
                             );
+                            ui.add_space(10.0);
+                            ui.separator();
+                            ui.add_space(6.0);
+                            let role = editor.selected_role;
+                            section_title(
+                                ui,
+                                p,
+                                &format!("{} · {}", lang.tr("角色属性", "Role"), role.as_str()),
+                            );
+                            ui.add_space(2.0);
                             if !editor.theme.roles.contains_key(&role) {
                                 ui.label(
-                                    RichText::new(lang.tr(
-                                        "尚未自定义。导入图片后即可编辑热点与帧。",
-                                        "Not customized yet. Import an image to edit hotspot and frames.",
-                                    ))
-                                    .size(12.0)
-                                    .color(ui.visuals().weak_text_color()),
+                                    RichText::new(lang.tr("未自定义", "Not customized"))
+                                        .size(12.0)
+                                        .color(p.muted),
                                 );
-                                if ui
-                                    .button(format!("⇩ {}", lang.tr("导入图片替换", "Replace with image")))
-                                    .clicked()
+                                ui.add_space(6.0);
+                                if icon_label_button(
+                                    ui,
+                                    &icons,
+                                    p,
+                                    Icon::Image,
+                                    lang.tr("导入图片", "Import image"),
+                                    ButtonStyle::Secondary,
+                                    true,
+                                )
+                                .clicked()
                                 {
                                     action = Some(EditorAction::ReplaceImage);
                                 }
@@ -1614,34 +2143,62 @@ impl PointerForgeApp {
                                         frame.image.height.saturating_sub(1) as u16,
                                     )
                                 };
-                                let mut hotspot = editor.theme.roles[&role].variants[variant_idx].hotspot;
-                                ui.label(RichText::new(lang.tr("热点 (x, y)", "Hotspot (x, y)")).size(11.5));
+                                let mut hotspot =
+                                    editor.theme.roles[&role].variants[variant_idx].hotspot;
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(lang.tr("热点 (x, y)", "Hotspot (x, y)"))
+                                        .size(11.0)
+                                        .color(p.muted),
+                                );
                                 ui.horizontal(|ui| {
                                     let x_changed = ui
-                                        .add(egui::DragValue::new(&mut hotspot.0).range(0..=max_x).speed(0.2))
+                                        .add(
+                                            egui::DragValue::new(&mut hotspot.0)
+                                                .range(0..=max_x)
+                                                .speed(0.2),
+                                        )
                                         .changed();
                                     let y_changed = ui
-                                        .add(egui::DragValue::new(&mut hotspot.1).range(0..=max_y).speed(0.2))
+                                        .add(
+                                            egui::DragValue::new(&mut hotspot.1)
+                                                .range(0..=max_y)
+                                                .speed(0.2),
+                                        )
                                         .changed();
                                     if x_changed || y_changed {
-                                        editor.theme.roles.get_mut(&role).unwrap().variants[variant_idx].hotspot = hotspot;
+                                        editor.theme.roles.get_mut(&role).unwrap().variants
+                                            [variant_idx]
+                                            .hotspot = hotspot;
                                         editor.dirty = true;
                                     }
                                 });
-                                ui.add_space(4.0);
-                                ui.label(RichText::new(lang.tr("帧与延迟", "Frames & delay")).size(11.5));
-                                let frame_count = editor.theme.roles[&role].variants[variant_idx].frames.len();
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(lang.tr("帧与延迟", "Frames & delay"))
+                                        .size(11.0)
+                                        .color(p.muted),
+                                );
+                                let frame_count =
+                                    editor.theme.roles[&role].variants[variant_idx].frames.len();
                                 if frame_count <= 1 {
                                     ui.label(
-                                        RichText::new(lang.tr("静态帧（无动画）", "Static frame (no animation)"))
+                                        RichText::new(lang.tr("静态帧", "Static frame"))
                                             .size(12.0)
-                                            .color(ui.visuals().weak_text_color()),
+                                            .color(p.muted),
                                     );
                                 } else {
-                                    let frames = &mut editor.theme.roles.get_mut(&role).unwrap().variants[variant_idx].frames;
+                                    let frames =
+                                        &mut editor.theme.roles.get_mut(&role).unwrap().variants
+                                            [variant_idx]
+                                            .frames;
                                     for (index, frame) in frames.iter_mut().enumerate() {
                                         ui.horizontal(|ui| {
-                                            ui.label(format!("#{}", index + 1));
+                                            ui.label(
+                                                RichText::new(format!("#{}", index + 1))
+                                                    .size(11.5)
+                                                    .color(p.muted),
+                                            );
                                             if ui
                                                 .add(
                                                     egui::DragValue::new(&mut frame.delay_ms)
@@ -1658,22 +2215,37 @@ impl PointerForgeApp {
                                                     "{}x{}",
                                                     frame.image.width, frame.image.height
                                                 ))
-                                                .size(11.0)
-                                                .color(ui.visuals().weak_text_color()),
+                                                .size(10.5)
+                                                .color(p.muted),
                                             );
                                         });
                                     }
                                 }
-                                ui.add_space(8.0);
-                                if ui
-                                    .button(format!("⇩ {}", lang.tr("导入图片替换", "Replace with image")))
-                                    .clicked()
+                                ui.add_space(10.0);
+                                if icon_label_button(
+                                    ui,
+                                    &icons,
+                                    p,
+                                    Icon::Image,
+                                    lang.tr("替换图片", "Replace image"),
+                                    ButtonStyle::Secondary,
+                                    true,
+                                )
+                                .clicked()
                                 {
                                     action = Some(EditorAction::ReplaceImage);
                                 }
-                                if ui
-                                    .button(format!("🗑 {}", lang.tr("移除该角色", "Remove role")))
-                                    .clicked()
+                                ui.add_space(4.0);
+                                if icon_label_button(
+                                    ui,
+                                    &icons,
+                                    p,
+                                    Icon::Trash,
+                                    lang.tr("移除角色", "Remove role"),
+                                    ButtonStyle::DangerGhost,
+                                    true,
+                                )
+                                .clicked()
                                 {
                                     action = Some(EditorAction::RemoveRole);
                                 }
@@ -1685,206 +2257,362 @@ impl PointerForgeApp {
 
         match action {
             Some(EditorAction::ReplaceImage) => self.pick_role_image(),
-            Some(EditorAction::RemoveRole) => self.remove_selected_role(),
+            Some(EditorAction::RemoveRole) => {
+                let role = self.editor.as_ref().map(|editor| editor.selected_role);
+                if let Some(role) = role {
+                    self.confirm = Some(ConfirmAction::RemoveRole { role });
+                }
+            }
             None => {}
         }
     }
 
     fn import_view(&mut self, ui: &mut Ui) {
-        ui.heading(self.lang.tr("导入主题", "Import Theme"));
-        ui.add_space(6.0);
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(
-                RichText::new(self.lang.tr(
-                    "支持 Windows .cur/.ani、Xcursor 主题目录/压缩包、.pforge 主题包，以及 PNG / GIF / SVG / JPG / WebP 图片。",
-                    "Supports Windows .cur/.ani, Xcursor theme folders/archives, .pforge packages, and PNG / GIF / SVG / JPG / WebP images.",
-                ))
-                .strong(),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                self.lang.tr(
-                    "也可以直接把文件或文件夹拖进窗口。导入后会保存到本地主题库，不会自动修改系统指针。",
-                    "You can also drag files or folders into the window. Imports are saved to the local library and never modify the system cursor automatically.",
-                ),
-            );
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button(format!("⇩ {}", self.lang.tr("选择文件…", "Choose file…"))).clicked() {
-                    self.pick_import_file();
+        let p = self.palette();
+        let icons = self.icons.clone();
+        let mut choose = false;
+        let mut open_editor: Option<String> = None;
+        ui.label(
+            RichText::new(self.lang.tr("导入", "Import"))
+                .strong()
+                .size(22.0)
+                .color(p.text),
+        );
+        ui.add_space(10.0);
+        card(ui, p, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(20.0);
+                empty_state_icon(ui, &icons, p, Icon::Download, 40.0);
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(
+                        self.lang
+                            .tr("选择文件或拖入窗口", "Choose a file or drop it here"),
+                    )
+                    .strong()
+                    .size(15.0)
+                    .color(p.text),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(".pforge · .cur · .ani · .zip · PNG / GIF / SVG / JPG / WebP")
+                        .size(11.5)
+                        .color(p.muted),
+                );
+                ui.add_space(12.0);
+                if icon_label_button(
+                    ui,
+                    &icons,
+                    p,
+                    Icon::Folder,
+                    self.lang.tr("选择文件…", "Choose file…"),
+                    ButtonStyle::Primary,
+                    true,
+                )
+                .clicked()
+                {
+                    choose = true;
                 }
-                if ui.button(format!("★ {}", self.lang.tr("创建示例主题", "Create sample theme"))).clicked() {
-                    self.create_sample();
-                }
+                ui.add_space(20.0);
             });
         });
+        if choose {
+            self.pick_import_file();
+        }
         ui.add_space(10.0);
-
         if let Some(summary) = self.last_import.clone() {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            card(ui, p, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("✓ {}", self.lang.tr("最近导入", "Last import")))
-                            .strong()
-                            .color(SUCCESS),
+                    let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                    let ok = self.last_import_warnings.is_empty();
+                    paint_icon(
+                        &icons,
+                        ui.painter(),
+                        ui.ctx(),
+                        rect,
+                        if ok { Icon::Check } else { Icon::Warning },
+                        if ok { p.success } else { p.warning },
                     );
-                    ui.label(RichText::new(&summary.name).strong());
-                    ui.label(
-                        RichText::new(format!(
-                            "{} · {} {} · {} {}",
-                            summary.id,
-                            summary.role_count,
-                            self.lang.tr("个角色", "roles"),
-                            summary.frame_count,
-                            self.lang.tr("帧", "frames")
-                        ))
-                        .size(12.0)
-                        .color(ui.visuals().weak_text_color()),
-                    );
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(&summary.name)
+                                    .strong()
+                                    .size(14.0)
+                                    .color(p.text),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {} · {} {}",
+                                    summary.role_count,
+                                    self.lang.tr("个角色", "roles"),
+                                    summary.frame_count,
+                                    self.lang.tr("帧", "frames")
+                                ))
+                                .size(11.5)
+                                .color(p.muted),
+                            );
+                        });
+                        for warning in &self.last_import_warnings {
+                            ui.label(
+                                RichText::new(format!("• {warning}"))
+                                    .size(11.5)
+                                    .color(p.warning),
+                            );
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_label_button(
+                            ui,
+                            &icons,
+                            p,
+                            Icon::Editor,
+                            self.lang.tr("打开编辑", "Open in editor"),
+                            ButtonStyle::Secondary,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            open_editor = Some(summary.id.clone());
+                        }
+                    });
                 });
-                if !self.last_import_warnings.is_empty() {
-                    ui.add_space(4.0);
-                    for warning in &self.last_import_warnings {
-                        ui.label(
-                            RichText::new(format!("⚠ {warning}"))
-                                .color(WARNING)
-                                .size(12.0),
-                        );
-                    }
-                }
-                ui.add_space(4.0);
-                if ui
-                    .button(format!("✎ {}", self.lang.tr("打开编辑", "Open in editor")))
-                    .clicked()
-                {
-                    self.load_editor(&summary.id);
-                }
             });
+        }
+        if let Some(id) = open_editor {
+            self.load_editor(&id);
         }
     }
 
     fn settings_view(&mut self, ui: &mut Ui) {
-        ui.heading(self.lang.tr("设置", "Settings"));
-        ui.add_space(6.0);
+        let p = self.palette();
+        let icons = self.icons.clone();
+        let mut restore = false;
+        let mut open_data = false;
+        ui.label(
+            RichText::new(self.lang.tr("设置", "Settings"))
+                .strong()
+                .size(22.0)
+                .color(p.text),
+        );
+        ui.add_space(10.0);
         ScrollArea::vertical()
             .id_salt("settings_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.label(RichText::new(self.lang.tr("外观与语言", "Appearance & language")).strong());
-                    ui.add_space(4.0);
+                card(ui, p, |ui| {
+                    section_title(ui, p, self.lang.tr("外观", "Appearance"));
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label(self.lang.tr("语言", "Language"));
-                        let before = self.lang;
-                        ui.radio_value(&mut self.lang, Lang::Zh, Lang::Zh.label());
-                        ui.radio_value(&mut self.lang, Lang::En, Lang::En.label());
-                        if before != self.lang {
-                            self.save_settings();
-                        }
+                        ui.label(
+                            RichText::new(self.lang.tr("语言", "Language"))
+                                .size(12.5)
+                                .color(p.text),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let mut lang = self.lang;
+                            if segmented(
+                                ui,
+                                p,
+                                &[(Lang::Zh, Lang::Zh.label()), (Lang::En, Lang::En.label())],
+                                &mut lang,
+                            ) {
+                                self.lang = lang;
+                                self.save_settings();
+                            }
+                        });
                     });
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label(self.lang.tr("主题", "Theme"));
-                        let before = self.dark_mode;
-                        ui.radio_value(&mut self.dark_mode, true, self.lang.tr("深色", "Dark"));
-                        ui.radio_value(&mut self.dark_mode, false, self.lang.tr("浅色", "Light"));
-                        if before != self.dark_mode {
-                            self.save_settings();
-                        }
+                        ui.label(
+                            RichText::new(self.lang.tr("主题", "Theme"))
+                                .size(12.5)
+                                .color(p.text),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let mut dark = self.dark_mode;
+                            if segmented(
+                                ui,
+                                p,
+                                &[
+                                    (false, self.lang.tr("浅色", "Light")),
+                                    (true, self.lang.tr("深色", "Dark")),
+                                ],
+                                &mut dark,
+                            ) {
+                                self.dark_mode = dark;
+                                self.save_settings();
+                            }
+                        });
                     });
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label(self.lang.tr("应用尺寸", "Apply size"));
-                        let mut selected = self.apply_size;
-                        egui::ComboBox::from_id_salt("apply_size_combo")
-                            .selected_text(match selected {
-                                None => self.lang.tr("跟随系统", "Keep system size").to_string(),
-                                Some(size) => format!("{size}px"),
-                            })
-                            .show_ui(ui, |ui| {
-                                if ui
-                                    .selectable_label(selected.is_none(), self.lang.tr("跟随系统", "Keep system size"))
-                                    .clicked()
-                                {
-                                    selected = None;
-                                }
-                                for size in [32u16, 48, 64, 96, 128] {
+                        ui.label(
+                            RichText::new(self.lang.tr("应用尺寸", "Apply size"))
+                                .size(12.5)
+                                .color(p.text),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let mut selected = self.apply_size;
+                            egui::ComboBox::from_id_salt("apply_size_combo")
+                                .selected_text(match selected {
+                                    None => {
+                                        self.lang.tr("跟随系统", "Keep system size").to_string()
+                                    }
+                                    Some(size) => format!("{size}px"),
+                                })
+                                .show_ui(ui, |ui| {
                                     if ui
-                                        .selectable_label(selected == Some(size), format!("{size}px"))
+                                        .selectable_label(
+                                            selected.is_none(),
+                                            self.lang.tr("跟随系统", "Keep system size"),
+                                        )
                                         .clicked()
                                     {
-                                        selected = Some(size);
+                                        selected = None;
                                     }
-                                }
-                            });
-                        if selected != self.apply_size {
-                            self.apply_size = selected;
-                            self.save_settings();
-                        }
+                                    for size in [32u16, 48, 64, 96, 128] {
+                                        if ui
+                                            .selectable_label(
+                                                selected == Some(size),
+                                                format!("{size}px"),
+                                            )
+                                            .clicked()
+                                        {
+                                            selected = Some(size);
+                                        }
+                                    }
+                                });
+                            if selected != self.apply_size {
+                                self.apply_size = selected;
+                                self.save_settings();
+                            }
+                        });
                     });
                 });
-                ui.add_space(8.0);
-
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.label(RichText::new(self.lang.tr("数据与备份", "Data & backups")).strong());
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(format!("{}: {}", self.lang.tr("数据目录", "Data directory"), self.paths.root().display())).monospace().size(11.5));
-                    ui.label(RichText::new(format!("{}: {}", self.lang.tr("配置目录", "Config directory"), self.paths.config_root().display())).monospace().size(11.5));
-                    ui.add_space(4.0);
+                ui.add_space(10.0);
+                card(ui, p, |ui| {
+                    section_title(ui, p, self.lang.tr("数据", "Data"));
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(self.paths.root().display().to_string())
+                            .monospace()
+                            .size(11.0)
+                            .color(p.muted),
+                    );
+                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button(self.lang.tr("打开数据目录", "Open data folder")).clicked() {
-                            open_path(self.paths.root());
-                        }
-                        if ui
-                            .add_enabled(
-                                self.busy.is_none() && self.has_backups(),
-                                egui::Button::new(format!("↩ {}", self.lang.tr("恢复最近备份", "Restore latest backup"))),
-                            )
-                            .clicked()
+                        if icon_label_button(
+                            ui,
+                            &icons,
+                            p,
+                            Icon::Folder,
+                            self.lang.tr("打开数据目录", "Open data folder"),
+                            ButtonStyle::Secondary,
+                            true,
+                        )
+                        .clicked()
                         {
-                            self.start_restore();
+                            open_data = true;
+                        }
+                        if icon_label_button(
+                            ui,
+                            &icons,
+                            p,
+                            Icon::Restore,
+                            self.lang.tr("恢复最近备份", "Restore latest backup"),
+                            ButtonStyle::Secondary,
+                            self.busy.is_none() && self.has_backups(),
+                        )
+                        .clicked()
+                        {
+                            restore = true;
                         }
                     });
                     let backups = list_backups(&self.paths).unwrap_or_default();
-                    if backups.is_empty() {
+                    if !backups.is_empty() {
+                        ui.add_space(6.0);
                         ui.label(
-                            RichText::new(self.lang.tr("还没有备份。首次应用主题时会自动创建。", "No backups yet. One is created automatically before the first apply."))
-                                .size(12.0)
-                                .color(ui.visuals().weak_text_color()),
+                            RichText::new(format!(
+                                "{} ({})",
+                                self.lang.tr("最近备份", "Recent backups"),
+                                backups.len()
+                            ))
+                            .size(11.0)
+                            .color(p.muted),
                         );
-                    } else {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(format!("{} ({})", self.lang.tr("最近备份", "Recent backups"), backups.len())).size(12.0));
-                        for backup in backups.iter().rev().take(5) {
-                            let name = backup.file_name().and_then(|name| name.to_str()).unwrap_or("backup");
-                            ui.label(RichText::new(format!("• {name}")).monospace().size(11.0).color(ui.visuals().weak_text_color()));
+                        for backup in backups.iter().rev().take(3) {
+                            let name = backup
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or("backup");
+                            ui.label(
+                                RichText::new(format!("• {name}"))
+                                    .monospace()
+                                    .size(10.5)
+                                    .color(p.muted),
+                            );
                         }
                     }
                 });
-                ui.add_space(8.0);
-
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.label(RichText::new(self.lang.tr("当前平台能力", "Platform capability")).strong());
+                ui.add_space(10.0);
+                card(ui, p, |ui| {
+                    section_title(ui, p, self.lang.tr("平台", "Platform"));
+                    ui.add_space(6.0);
+                    let color = level_color(p, self.capability.level);
+                    ui.horizontal(|ui| {
+                        badge(ui, p, self.capability.level.label(), color);
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {}",
+                                self.capability.platform.display_name(),
+                                self.capability.backend_name
+                            ))
+                            .size(12.5)
+                            .color(p.text),
+                        );
+                    });
                     ui.add_space(4.0);
-                    ui.label(format!("{} · {} · {}", self.capability.platform.display_name(), self.capability.backend_name, self.capability.level.label()));
-                    ui.label(RichText::new(&self.capability.details).size(12.0));
+                    ui.label(
+                        RichText::new(&self.capability.details)
+                            .size(11.5)
+                            .color(p.muted),
+                    );
                     for limitation in &self.capability.limitations {
-                        ui.label(RichText::new(format!("• {limitation}")).size(12.0).color(ui.visuals().weak_text_color()));
+                        ui.label(
+                            RichText::new(format!("• {limitation}"))
+                                .size(11.0)
+                                .color(p.muted),
+                        );
                     }
                 });
-                ui.add_space(8.0);
-
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.label(RichText::new(self.lang.tr("关于", "About")).strong());
-                    ui.label(format!("PointerForge {} · Rust + egui/eframe", env!("CARGO_PKG_VERSION")));
+                ui.add_space(10.0);
+                card(ui, p, |ui| {
+                    section_title(ui, p, self.lang.tr("关于", "About"));
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!("PointerForge {}", env!("CARGO_PKG_VERSION")))
+                            .strong()
+                            .size(13.0)
+                            .color(p.text),
+                    );
                     ui.label(
                         RichText::new(self.lang.tr(
-                            "本地优先、可逆、跨平台的鼠标指针主题工作台。默认不联网；应用前自动备份，可随时恢复。",
-                            "A local-first, reversible, cross-platform cursor theme studio. Offline by default; every apply is backed up and restorable.",
+                            "本地优先、可逆的鼠标指针主题工作台。",
+                            "A local-first, reversible cursor theme studio.",
                         ))
-                        .size(12.0)
-                        .color(ui.visuals().weak_text_color()),
+                        .size(11.5)
+                        .color(p.muted),
                     );
                 });
+                ui.add_space(10.0);
             });
+        if open_data {
+            open_path(self.paths.root());
+        }
+        if restore {
+            self.request_restore();
+        }
     }
 }
 
@@ -1894,28 +2622,36 @@ impl eframe::App for PointerForgeApp {
         self.poll_task(&ctx);
         self.handle_dropped_files(&ctx);
         self.apply_visuals(&ctx);
+        self.tick_status(&ctx);
 
         self.top_bar(ui);
-        self.status_bar(ui);
         self.sidebar(ui);
-        egui::CentralPanel::default().show(ui, |ui| {
-            self.pending_banner(ui);
-            match self.view {
-                View::Library => self.library_view(ui),
-                View::Editor => self.editor_view(ui),
-                View::Import => self.import_view(ui),
-                View::Settings => self.settings_view(ui),
-            }
-        });
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(self.palette().bg)
+                    .inner_margin(egui::Margin::symmetric(18, 14)),
+            )
+            .show(ui, |ui| {
+                self.pending_banner(ui);
+                match self.view {
+                    View::Library => self.library_view(ui),
+                    View::Editor => self.editor_view(ui),
+                    View::Import => self.import_view(ui),
+                    View::Settings => self.settings_view(ui),
+                }
+            });
+        self.toast(&ctx);
+        self.confirm_modal(&ctx);
     }
 }
 
-fn level_color(level: SupportLevel) -> Color32 {
+fn level_color(p: Palette, level: SupportLevel) -> Color32 {
     match level {
-        SupportLevel::L1 => SUCCESS,
-        SupportLevel::L2 => WARNING,
-        SupportLevel::L3 => Color32::from_gray(150),
-        SupportLevel::Experimental => Color32::from_rgb(251, 146, 60),
+        SupportLevel::L1 => p.success,
+        SupportLevel::L2 => p.warning,
+        SupportLevel::L3 => p.muted,
+        SupportLevel::Experimental => Color32::from_rgb(255, 149, 0),
     }
 }
 
@@ -1961,21 +2697,71 @@ fn open_path(path: &Path) {
 }
 
 fn setup_fonts(ctx: &Context) {
-    let Some(bytes) = load_cjk_font() else {
-        return;
-    };
     let mut fonts = FontDefinitions::default();
-    fonts
-        .font_data
-        .insert("cjk".to_string(), Arc::new(FontData::from_owned(bytes)));
-    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+    if let Some(bytes) = load_ui_font() {
+        fonts
+            .font_data
+            .insert("ui".to_string(), Arc::new(FontData::from_owned(bytes)));
         fonts
             .families
-            .entry(family)
+            .entry(FontFamily::Proportional)
             .or_default()
-            .insert(0, "cjk".to_string());
+            .insert(0, "ui".to_string());
+    }
+    if let Some(bytes) = load_cjk_font() {
+        fonts
+            .font_data
+            .insert("cjk".to_string(), Arc::new(FontData::from_owned(bytes)));
+        let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
+        let index = if proportional
+            .first()
+            .map(|name| name == "ui")
+            .unwrap_or(false)
+        {
+            1
+        } else {
+            0
+        };
+        proportional.insert(index.min(proportional.len()), "cjk".to_string());
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .push("cjk".to_string());
     }
     ctx.set_fonts(fonts);
+}
+
+fn load_ui_font() -> Option<Vec<u8>> {
+    if let Some(path) = std::env::var_os("POINTERFORGE_UI_FONT") {
+        if let Ok(bytes) = std::fs::read(PathBuf::from(path)) {
+            if !bytes.is_empty() {
+                return Some(bytes);
+            }
+        }
+    }
+    let candidates: &[&str] = &[
+        #[cfg(target_os = "windows")]
+        "C:\\Windows\\Fonts\\segoeui.ttf",
+        #[cfg(target_os = "macos")]
+        "/System/Library/Fonts/SFNS.ttf",
+        #[cfg(target_os = "macos")]
+        "/System/Library/Fonts/Helvetica.ttc",
+        #[cfg(target_os = "macos")]
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        #[cfg(all(unix, not(target_os = "macos")))]
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        #[cfg(all(unix, not(target_os = "macos")))]
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    ];
+    for candidate in candidates {
+        if let Ok(bytes) = std::fs::read(candidate) {
+            if !bytes.is_empty() {
+                return Some(bytes);
+            }
+        }
+    }
+    None
 }
 
 fn load_cjk_font() -> Option<Vec<u8>> {

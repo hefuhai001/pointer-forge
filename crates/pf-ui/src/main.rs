@@ -5,7 +5,9 @@
 
 mod app;
 mod i18n;
+mod icons;
 mod preview;
+mod theme;
 
 use app::PointerForgeApp;
 use pf_core::AppPaths;

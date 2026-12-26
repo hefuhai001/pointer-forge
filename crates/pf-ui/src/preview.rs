@@ -105,14 +105,14 @@ impl PreviewState {
         match self.background {
             PreviewBackground::Checker => {
                 let light = if dark {
-                    Color32::from_rgb(44, 50, 62)
+                    Color32::from_rgb(44, 44, 46)
                 } else {
-                    Color32::from_rgb(236, 240, 246)
+                    Color32::from_rgb(242, 242, 247)
                 };
                 let shade = if dark {
-                    Color32::from_rgb(36, 41, 52)
+                    Color32::from_rgb(36, 36, 38)
                 } else {
-                    Color32::from_rgb(220, 226, 235)
+                    Color32::from_rgb(229, 229, 234)
                 };
                 painter.rect_filled(canvas_rect, 12, light);
                 let cell = 18.0;
@@ -133,10 +133,10 @@ impl PreviewState {
                 }
             }
             PreviewBackground::Light => {
-                painter.rect_filled(canvas_rect, 12, Color32::from_rgb(244, 247, 251));
+                painter.rect_filled(canvas_rect, 12, Color32::from_rgb(245, 245, 247));
             }
             PreviewBackground::Dark => {
-                painter.rect_filled(canvas_rect, 12, Color32::from_rgb(22, 26, 34));
+                painter.rect_filled(canvas_rect, 12, Color32::from_rgb(28, 28, 30));
             }
         }
         painter.rect_stroke(
@@ -145,9 +145,9 @@ impl PreviewState {
             Stroke::new(
                 1.0,
                 if dark {
-                    Color32::from_gray(70)
+                    Color32::from_rgb(58, 58, 60)
                 } else {
-                    Color32::from_gray(200)
+                    Color32::from_rgb(209, 209, 214)
                 },
             ),
             StrokeKind::Inside,
@@ -186,7 +186,11 @@ impl PreviewState {
                 image_rect.left() + (variant.hotspot.0 as f32 + 0.5) * scale,
                 image_rect.top() + (variant.hotspot.1 as f32 + 0.5) * scale,
             );
-            let accent = Color32::from_rgb(56, 189, 248);
+            let accent = if dark {
+                Color32::from_rgb(10, 132, 255)
+            } else {
+                Color32::from_rgb(0, 122, 255)
+            };
             let stroke = Stroke::new(1.5, accent);
             painter.line_segment(
                 [
@@ -213,9 +217,9 @@ impl PreviewState {
                 format!("{}x{} · {:.0}%", image.width, image.height, scale * 100.0),
                 FontId::proportional(11.0),
                 if dark {
-                    Color32::from_gray(160)
+                    Color32::from_rgb(152, 152, 157)
                 } else {
-                    Color32::from_gray(90)
+                    Color32::from_rgb(110, 110, 115)
                 },
             );
         }
