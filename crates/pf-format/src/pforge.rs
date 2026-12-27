@@ -139,14 +139,14 @@ pub fn write_pforge_bytes(theme: &Theme) -> Result<Vec<u8>, FormatError> {
 
     for (role_id, role) in &theme.roles {
         let mut manifest_variants = Vec::with_capacity(role.variants.len());
-        for variant in &role.variants {
+        for (variant_index, variant) in role.variants.iter().enumerate() {
             sizes.insert(variant.size_px);
             let mut manifest_frames = Vec::with_capacity(variant.frames.len());
             for (frame_index, frame) in variant.frames.iter().enumerate() {
                 let file = format!(
-                    "assets/{}/{}/{}.png",
+                    "assets/{}/variant-{}/{}.png",
                     role_id.as_str(),
-                    variant.size_px,
+                    variant_index,
                     frame_index
                 );
                 let png = encode_png(&frame.image)?;
@@ -377,6 +377,34 @@ mod tests {
         assert_eq!(
             parsed.roles[&RoleId::Arrow].variants[0].frames[0].image,
             theme.roles[&RoleId::Arrow].variants[0].frames[0].image
+        );
+    }
+
+    #[test]
+    fn preserves_same_size_variants_with_different_scales() {
+        let mut theme = sample_theme();
+        theme.set_variant(
+            RoleId::Arrow,
+            Variant {
+                size_px: 32,
+                scale: 2.0,
+                hotspot: (3, 4),
+                frames: vec![Frame {
+                    image: RgbaImage::filled(32, 32, [255, 0, 0, 255]).unwrap(),
+                    delay_ms: 0,
+                }],
+            },
+        );
+
+        let parsed = read_pforge_bytes(&write_pforge_bytes(&theme).unwrap()).unwrap();
+        let variants = &parsed.roles[&RoleId::Arrow].variants;
+        assert_eq!(variants.len(), 2);
+        assert_eq!(variants[0].scale, 1.0);
+        assert_eq!(variants[1].scale, 2.0);
+        assert_ne!(variants[0].frames[0].image, variants[1].frames[0].image);
+        assert_eq!(
+            variants[1].frames[0].image.pixels,
+            vec![255, 0, 0, 255].repeat(32 * 32)
         );
     }
 
