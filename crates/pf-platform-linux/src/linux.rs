@@ -8,8 +8,13 @@ use pf_platform::{
     SupportLevel, SystemSnapshot, VerifyReport, now_unix,
 };
 use serde::{Deserialize, Serialize};
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct LinuxSnapshot {
@@ -31,6 +36,7 @@ struct LinuxApplyData {
     adapter_applied: bool,
 }
 
+#[derive(Debug)]
 struct AdapterOutcome {
     applied: bool,
     warnings: Vec<String>,
@@ -529,11 +535,24 @@ impl CursorBackend for LinuxBackend {
     fn snapshot(&self) -> Result<SystemSnapshot, BackendError> {
         let session = self.session();
         let desktop = self.desktop();
+        // A timed-out read must not become an unusable rollback snapshot.
+        let previous_theme = self.read_previous_theme(desktop).ok_or_else(|| {
+            BackendError::Platform(format!(
+                "could not read the current {} cursor theme",
+                desktop.display_name()
+            ))
+        })?;
+        let previous_size = self.read_previous_size(desktop).ok_or_else(|| {
+            BackendError::Platform(format!(
+                "could not read the current {} cursor size",
+                desktop.display_name()
+            ))
+        })?;
         let snapshot = LinuxSnapshot {
             session,
             desktop,
-            previous_theme: self.read_previous_theme(desktop),
-            previous_size: self.read_previous_size(desktop),
+            previous_theme: Some(previous_theme),
+            previous_size: Some(previous_size),
             existing_pointerforge_dirs: self.existing_pointerforge_dirs(),
         };
         Ok(SystemSnapshot::new(
@@ -698,7 +717,7 @@ impl CursorBackend for LinuxBackend {
         };
 
         if let Some(previous_theme) = previous_theme {
-            let size = previous_size.unwrap_or(32).clamp(16, 128);
+            let size = previous_size.unwrap_or(32);
             self.apply_adapter(snapshot.desktop, previous_theme, size)?;
             verify_adapter_state(self, snapshot.desktop, previous_theme, size)?;
         }
@@ -783,18 +802,58 @@ fn verify_adapter_state(
 }
 
 fn run_command(program: &str, args: &[&str]) -> Result<String, BackendError> {
-    let output = Command::new(program)
+    run_command_with_timeout(program, args, COMMAND_TIMEOUT)
+}
+
+fn run_command_with_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, BackendError> {
+    // Pipes can fill before exit, or remain open in a desktop helper's descendants.
+    let stdout = tempfile::tempfile()?;
+    let stderr = tempfile::tempfile()?;
+    let mut child = Command::new(program)
         .args(args)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(stdout.try_clone()?)
+        .stderr(stderr.try_clone()?)
+        .spawn()
         .map_err(|err| BackendError::Platform(format!("{program}: {err}")))?;
-    if !output.status.success() {
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        let error = match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Ok(None) => format!("{program} timed out after {} ms", timeout.as_millis()),
+            Err(err) => format!("{program}: {err}"),
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(BackendError::Platform(error));
+    };
+
+    const MAX_OUTPUT: u64 = 1024 * 1024;
+    let mut stream = if status.success() { stdout } else { stderr };
+    stream.rewind()?;
+    let mut bytes = Vec::new();
+    stream.take(MAX_OUTPUT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_OUTPUT {
         return Err(BackendError::Platform(format!(
-            "{program} exited with {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            "{program} output exceeds {MAX_OUTPUT} bytes"
         )));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    let output = String::from_utf8_lossy(&bytes);
+    if !status.success() {
+        return Err(BackendError::Platform(format!(
+            "{program} exited with {status}: {}",
+            output.trim()
+        )));
+    }
+    Ok(output.trim().to_string())
 }
 
 fn try_command(program: &str, args: &[&str]) -> Option<String> {
@@ -880,6 +939,39 @@ mod tests {
             .apply_adapter(DesktopKind::Other, "pforge-test", 32)
             .unwrap_err();
         assert!(matches!(error, BackendError::Unavailable(_)));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn command_timeout_kills_a_stuck_process() {
+        #[cfg(unix)]
+        let (program, args) = ("sleep", &["5"]);
+        #[cfg(windows)]
+        let (program, args) = (
+            "cmd.exe",
+            &["/d", "/c", "for /L %i in (1,1,10000000) do @rem wait"],
+        );
+        let started = Instant::now();
+        let error = run_command_with_timeout(program, args, Duration::from_millis(50)).unwrap_err();
+        assert!(error.to_string().contains("timed out"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn large_command_output_does_not_block_exit() {
+        #[cfg(unix)]
+        let output = run_command("sh", &["-c", "printf '%0200000d' 1"]);
+        #[cfg(windows)]
+        let output = run_command(
+            "cmd.exe",
+            &[
+                "/d",
+                "/c",
+                "for /L %i in (1,1,5000) do @echo 012345678901234567890123456789",
+            ],
+        );
+        assert!(output.unwrap().len() > 128 * 1024);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 #[allow(dead_code)]
 mod common;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 mod linux;
 #[cfg(not(target_os = "linux"))]
 mod stub;
