@@ -92,11 +92,7 @@ pub fn read_pforge_bytes(bytes: &[u8]) -> Result<Theme, FormatError> {
                 } else {
                     let data = read_entry(&mut archive, &manifest_frame.file)?;
                     verify_checksum(&manifest_frame.file, &data, &checksums)?;
-                    let decoded =
-                        image::load_from_memory_with_format(&data, image::ImageFormat::Png)?;
-                    let rgba = decoded.to_rgba8();
-                    let (width, height) = rgba.dimensions();
-                    let image = RgbaImage::new(width, height, rgba.into_raw())?;
+                    let image = crate::decode_cursor_png(&data)?;
                     image_cache.insert(manifest_frame.file.clone(), image.clone());
                     image
                 };

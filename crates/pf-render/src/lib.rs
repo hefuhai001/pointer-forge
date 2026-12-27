@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
 
-use image::AnimationDecoder;
+use image::{AnimationDecoder, ImageDecoder, ImageReader, Limits};
 use pf_core::{
     Frame, MAX_FRAMES, MAX_IMAGE_DIMENSION, RgbaImage, Role, RoleId, Theme, ThemeError, Variant,
 };
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
@@ -23,8 +23,31 @@ pub enum RenderError {
     Other(String),
 }
 
+const MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_INPUT_DIMENSION: u32 = MAX_IMAGE_DIMENSION * 16;
+const MAX_DECODE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_TOTAL_GIF_BYTES: u64 = 64 * 1024 * 1024;
+
+fn check_input_size(len: u64) -> Result<(), RenderError> {
+    if len > MAX_INPUT_BYTES {
+        return Err(RenderError::Other(format!(
+            "image file exceeds {MAX_INPUT_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn decode_limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_INPUT_DIMENSION);
+    limits.max_image_height = Some(MAX_INPUT_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    limits
+}
+
 /// Decode a PNG/JPEG/WebP/GIF/SVG file into RGBA frames.
 pub fn decode_image_bytes(bytes: &[u8], extension: &str) -> Result<Vec<Frame>, RenderError> {
+    check_input_size(bytes.len() as u64)?;
     let ext = extension.trim_start_matches('.').to_ascii_lowercase();
     match ext.as_str() {
         "svg" => {
@@ -33,9 +56,17 @@ pub fn decode_image_bytes(bytes: &[u8], extension: &str) -> Result<Vec<Frame>, R
         }
         "gif" => decode_gif(bytes),
         "png" | "jpg" | "jpeg" | "webp" => {
-            let decoded = image::load_from_memory(bytes)?;
-            let rgba = decoded.to_rgba8();
-            let image = fit_rgba_buffer(rgba)?;
+            let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+            let mut limits = decode_limits();
+            reader.limits(limits.clone());
+            let mut decoder = reader.into_decoder()?;
+            let (width, height) = decoder.dimensions();
+            // A grayscale source can fit the decoder budget but exceed it as RGBA.
+            let rgba_bytes = u64::from(width) * u64::from(height) * 4;
+            limits.reserve(decoder.total_bytes().max(rgba_bytes))?;
+            decoder.set_limits(limits)?;
+            let decoded = image::DynamicImage::from_decoder(decoder)?;
+            let image = fit_rgba_buffer(decoded.into_rgba8())?;
             Ok(vec![Frame { image, delay_ms: 0 }])
         }
         other => Err(RenderError::Unsupported(format!(
@@ -44,13 +75,20 @@ pub fn decode_image_bytes(bytes: &[u8], extension: &str) -> Result<Vec<Frame>, R
     }
 }
 
-pub fn import_image_file(path: &Path) -> Result<Theme, RenderError> {
-    let bytes = std::fs::read(path)?;
+pub fn decode_image_file(path: &Path) -> Result<Vec<Frame>, RenderError> {
+    let file = std::fs::File::open(path)?;
+    check_input_size(file.metadata()?.len())?;
+    let mut bytes = Vec::new();
+    file.take(MAX_INPUT_BYTES + 1).read_to_end(&mut bytes)?;
     let extension = path
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or_default();
-    let frames = decode_image_bytes(&bytes, extension)?;
+    decode_image_bytes(&bytes, extension)
+}
+
+pub fn import_image_file(path: &Path) -> Result<Theme, RenderError> {
+    let frames = decode_image_file(path)?;
     let first = frames
         .first()
         .ok_or_else(|| RenderError::Other("image contains no frames".into()))?;
@@ -84,42 +122,103 @@ pub fn import_image_file(path: &Path) -> Result<Theme, RenderError> {
 }
 
 fn decode_gif(bytes: &[u8]) -> Result<Vec<Frame>, RenderError> {
-    let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))?;
-    let decoded = decoder.into_frames().collect_frames()?;
-    if decoded.is_empty() {
-        return Err(RenderError::Other("GIF contains no frames".into()));
-    }
-    if decoded.len() > MAX_FRAMES {
-        return Err(RenderError::Other(format!(
-            "GIF contains {} frames, limit is {MAX_FRAMES}",
-            decoded.len()
-        )));
-    }
-    let animated = decoded.len() > 1;
-    let mut frames = Vec::with_capacity(decoded.len());
-    for frame in decoded {
+    let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))?;
+    decoder.set_limits(decode_limits())?;
+    let mut frames = Vec::new();
+    let mut remaining = MAX_TOTAL_GIF_BYTES;
+    for frame in decoder.into_frames() {
+        if frames.len() == MAX_FRAMES {
+            return Err(RenderError::Other(format!(
+                "GIF contains more than {MAX_FRAMES} frames"
+            )));
+        }
+        let frame = frame?;
+        remaining = remaining
+            .checked_sub(frame.buffer().as_raw().len() as u64)
+            .ok_or_else(|| {
+                RenderError::Other(format!(
+                    "GIF decoded frames exceed {MAX_TOTAL_GIF_BYTES} bytes"
+                ))
+            })?;
         let (numerator, denominator) = frame.delay().numer_denom_ms();
-        let delay_ms = if animated {
-            let ms = numerator / denominator.max(1);
-            ms.clamp(10, 1000) as u16
-        } else {
-            0
-        };
-        let buffer = frame.into_buffer();
-        let image = fit_rgba_buffer(buffer)?;
+        let delay_ms = (numerator / denominator.max(1)).clamp(10, 1000) as u16;
+        let image = fit_rgba_buffer(frame.into_buffer())?;
         frames.push(Frame { image, delay_ms });
+    }
+    match frames.as_mut_slice() {
+        [] => return Err(RenderError::Other("GIF contains no frames".into())),
+        [only] => only.delay_ms = 0,
+        _ => {}
     }
     Ok(frames)
 }
 
-/// Rasterize an SVG at its intrinsic size, capped to the maximum cursor size.
-pub fn rasterize_svg(bytes: &[u8]) -> Result<RgbaImage, RenderError> {
-    let tree = usvg::Tree::from_data(
-        bytes,
-        &usvg::Options::default(),
-        &usvg::Resolvers::default(),
+fn parse_svg(bytes: &[u8]) -> Result<usvg::Tree, RenderError> {
+    check_input_size(bytes.len() as u64)?;
+    let text = std::str::from_utf8(bytes).map_err(|err| RenderError::Svg(err.to_string()))?;
+    let xml = usvg::roxmltree::Document::parse_with_options(
+        text,
+        usvg::roxmltree::ParsingOptions {
+            nodes_limit: 10_000,
+            ..Default::default()
+        },
     )
     .map_err(|err| RenderError::Svg(err.to_string()))?;
+    let options = usvg::Options {
+        max_depth: 64,
+        ..Default::default()
+    };
+    // The renderer decodes embedded images independently of our image reader. Only
+    // accept self-contained raster data, and budget its expanded size up front.
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    let rejected = AtomicBool::new(false);
+    let remaining = AtomicU64::new(MAX_DECODE_ALLOC_BYTES);
+    let mut resolvers = usvg::Resolvers::default();
+    resolvers.image_href.resolve_string = Box::new(|_, _, _| {
+        rejected.store(true, Ordering::Relaxed);
+        None
+    });
+    resolvers.image_href.resolve_data = Box::new(|_, data, _, _| {
+        let resolve = || {
+            let mut reader = ImageReader::new(Cursor::new(data.as_slice()))
+                .with_guessed_format()
+                .ok()?;
+            reader.limits(decode_limits());
+            let format = reader.format()?;
+            let (width, height) = reader.into_dimensions().ok()?;
+            let size = u64::from(width) * u64::from(height) * 4;
+            remaining
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    left.checked_sub(size)
+                })
+                .ok()?;
+            match format {
+                image::ImageFormat::Png => Some(usvg::ImageKind::PNG(data)),
+                image::ImageFormat::Jpeg => Some(usvg::ImageKind::JPEG(data)),
+                image::ImageFormat::Gif => Some(usvg::ImageKind::GIF(data)),
+                image::ImageFormat::WebP => Some(usvg::ImageKind::WEBP(data)),
+                _ => None,
+            }
+        };
+        let image = resolve();
+        if image.is_none() {
+            rejected.store(true, Ordering::Relaxed);
+        }
+        image
+    });
+    let tree = usvg::Tree::from_xmltree(&xml, &options, &resolvers)
+        .map_err(|err| RenderError::Svg(err.to_string()))?;
+    if rejected.load(Ordering::Relaxed) {
+        return Err(RenderError::Svg(
+            "external, unsupported, or oversized image reference".into(),
+        ));
+    }
+    Ok(tree)
+}
+
+/// Rasterize an SVG at its intrinsic size, capped to the maximum cursor size.
+pub fn rasterize_svg(bytes: &[u8]) -> Result<RgbaImage, RenderError> {
+    let tree = parse_svg(bytes)?;
     let size = tree.size();
     let width = size.width().ceil().max(1.0) as u32;
     let height = size.height().ceil().max(1.0) as u32;
@@ -130,7 +229,7 @@ pub fn rasterize_svg(bytes: &[u8]) -> Result<RgbaImage, RenderError> {
     };
     let target_width = ((width as f32 * scale).round() as u32).max(1);
     let target_height = ((height as f32 * scale).round() as u32).max(1);
-    rasterize_svg_at(bytes, target_width, target_height)
+    render_svg(&tree, target_width, target_height)
 }
 
 /// Rasterize an SVG into an exact pixel size.
@@ -140,12 +239,10 @@ pub fn rasterize_svg_at(bytes: &[u8], width: u32, height: u32) -> Result<RgbaIma
             "invalid SVG target size {width}x{height}"
         )));
     }
-    let tree = usvg::Tree::from_data(
-        bytes,
-        &usvg::Options::default(),
-        &usvg::Resolvers::default(),
-    )
-    .map_err(|err| RenderError::Svg(err.to_string()))?;
+    render_svg(&parse_svg(bytes)?, width, height)
+}
+
+fn render_svg(tree: &usvg::Tree, width: u32, height: u32) -> Result<RgbaImage, RenderError> {
     let size = tree.size();
     if size.width() <= 0.0 || size.height() <= 0.0 {
         return Err(RenderError::Svg("SVG has zero intrinsic size".into()));
@@ -155,7 +252,7 @@ pub fn rasterize_svg_at(bytes: &[u8], width: u32, height: u32) -> Result<RgbaIma
     let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
         .ok_or_else(|| RenderError::Other("could not allocate SVG pixmap".into()))?;
     let transform = resvg::tiny_skia::Transform::from_scale(scale_x, scale_y);
-    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    resvg::render(tree, transform, &mut pixmap.as_mut());
     let data = pixmap.data();
     let mut pixels = Vec::with_capacity((width * height * 4) as usize);
     for pixel in data.chunks_exact(4) {
@@ -859,6 +956,91 @@ mod tests {
             .map(|variant| variant.size_px)
             .collect();
         assert_eq!(sizes, vec![24, 32, 48, 64, 96]);
+    }
+
+    fn gif_bytes(count: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let frame = image::Frame::from_parts(
+            image::RgbaImage::new(1, 1),
+            0,
+            0,
+            image::Delay::from_numer_denom_ms(40, 1),
+        );
+        image::codecs::gif::GifEncoder::new(&mut bytes)
+            .encode_frames(std::iter::repeat_n(frame, count))
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn gif_frame_limit_preserves_static_and_animated_delays() {
+        assert_eq!(decode_gif(&gif_bytes(1)).unwrap()[0].delay_ms, 0);
+        let frames = decode_gif(&gif_bytes(MAX_FRAMES)).unwrap();
+        assert_eq!(frames.len(), MAX_FRAMES);
+        assert!(frames.iter().all(|frame| frame.delay_ms == 40));
+        let err = decode_gif(&gif_bytes(MAX_FRAMES + 1)).unwrap_err();
+        assert!(err.to_string().contains("more than"));
+    }
+
+    #[test]
+    fn rejects_oversized_files_and_raster_dimensions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.png");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_INPUT_BYTES + 1)
+            .unwrap();
+        assert!(
+            import_image_file(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("image file exceeds")
+        );
+
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::new_luma8(MAX_INPUT_DIMENSION + 1, 1)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let mut gif = gif_bytes(1);
+        gif[6..8].copy_from_slice(&((MAX_INPUT_DIMENSION + 1) as u16).to_le_bytes());
+        for (data, ext) in [(png.into_inner(), "png"), (gif, "gif")] {
+            assert!(matches!(
+                decode_image_bytes(&data, ext),
+                Err(RenderError::Image(image::ImageError::Limits(_)))
+            ));
+        }
+    }
+
+    #[test]
+    fn svg_image_references_must_be_bounded_and_self_contained() {
+        let svg = |href: &str| {
+            format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'><image width='1' height='1' href='{href}'/></svg>"
+            )
+        };
+        assert!(rasterize_svg(svg("external.png").as_bytes()).is_err());
+        let gif = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+        assert!(rasterize_svg(svg(gif).as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn rejects_deep_and_oversized_svg_trees() {
+        for content in [
+            format!(
+                "{}<rect width='1' height='1'/>{}",
+                "<g>".repeat(80),
+                "</g>".repeat(80)
+            ),
+            "<g/>".repeat(10_001),
+        ] {
+            let svg = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32'>{content}</svg>"
+            );
+            assert!(matches!(
+                rasterize_svg(svg.as_bytes()),
+                Err(RenderError::Svg(_))
+            ));
+        }
     }
 
     #[test]

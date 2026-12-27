@@ -132,15 +132,7 @@ fn decode_image(
     entry_height: u32,
 ) -> Result<RgbaImage, FormatError> {
     if data.starts_with(&PNG_SIGNATURE) {
-        let decoded = image::load_from_memory_with_format(data, image::ImageFormat::Png)?;
-        let rgba = decoded.to_rgba8();
-        let (width, height) = rgba.dimensions();
-        if width == 0 || height == 0 {
-            return Err(FormatError::InvalidCur(
-                "PNG cursor has zero dimensions".into(),
-            ));
-        }
-        return Ok(RgbaImage::new(width, height, rgba.into_raw())?);
+        return crate::decode_cursor_png(data);
     }
     decode_dib(data, entry_width, entry_height)
 }

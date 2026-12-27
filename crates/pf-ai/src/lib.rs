@@ -3,7 +3,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use pf_core::{Frame, Role, RoleId, Theme, Variant};
-use pf_render::{decode_image_bytes, fit_within, rasterize_svg_at};
+use pf_render::{decode_image_file, fit_within, rasterize_svg_at};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -127,13 +127,7 @@ pub struct PreparedImage {
 }
 
 pub fn prepare_reference_image(path: &Path) -> Result<PreparedImage, AiError> {
-    let bytes = std::fs::read(path).map_err(|err| AiError::Image(err.to_string()))?;
-    let extension = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or_default();
-    let frames =
-        decode_image_bytes(&bytes, extension).map_err(|err| AiError::Image(err.to_string()))?;
+    let frames = decode_image_file(path).map_err(|err| AiError::Image(err.to_string()))?;
     let first = frames
         .into_iter()
         .next()
