@@ -1,8 +1,10 @@
 use crate::backend::{
-    ApplyOptions, ApplyReport, CursorBackend, SupportLevel, SystemSnapshot, VerifyReport,
+    ActiveTheme, ApplyOptions, ApplyReport, CursorBackend, SupportLevel, SystemSnapshot,
+    VerifyReport,
 };
 use crate::backup::{
-    ensure_baseline, load_baseline, load_latest_backup, load_oldest_backup, save_backup,
+    ensure_baseline, load_active_theme, load_baseline, load_latest_backup, load_oldest_backup,
+    save_active_theme, save_backup,
 };
 use crate::error::BackendError;
 use crate::journal::{PendingApply, clear_journal, read_journal, write_journal};
@@ -35,7 +37,13 @@ pub fn apply_theme(
         .validate()
         .map_err(|err| BackendError::InvalidTheme(err.to_string()))?;
 
-    let snapshot = backend.snapshot()?;
+    if read_journal(paths)?.is_some() {
+        return Err(BackendError::Other(
+            "restore the unfinished apply transaction before applying another theme".into(),
+        ));
+    }
+    let mut snapshot = backend.snapshot()?;
+    snapshot.active_theme = load_active_theme(paths);
     ensure_baseline(paths, &snapshot)?;
     let backup_path = save_backup(paths, &snapshot)?;
     let pending = PendingApply::new(
@@ -61,6 +69,17 @@ pub fn apply_theme(
                     Err(rollback_err) => Err(BackendError::Other(format!(
                         "verification failed: {reason}; {rollback_err}"
                     ))),
+                };
+            }
+            if let Err(metadata_err) =
+                save_active_theme(paths, &ActiveTheme::Theme(theme.id.clone()))
+            {
+                let reason = format!("could not record active theme: {metadata_err}");
+                return match rollback_after_failure(backend, paths, &snapshot, &pending) {
+                    Ok(()) => Err(BackendError::Other(reason)),
+                    Err(rollback_err) => {
+                        Err(BackendError::Other(format!("{reason}; {rollback_err}")))
+                    }
                 };
             }
             clear_journal(paths)?;
@@ -112,6 +131,7 @@ pub fn restore_snapshot(
     snapshot: &SystemSnapshot,
 ) -> Result<(), BackendError> {
     backend.restore(snapshot)?;
+    save_active_theme(paths, &snapshot.active_theme)?;
     clear_journal(paths)?;
     Ok(())
 }
@@ -120,8 +140,11 @@ pub fn restore_latest(
     backend: &dyn CursorBackend,
     paths: &AppPaths,
 ) -> Result<SystemSnapshot, BackendError> {
-    let snapshot = load_latest_backup(paths)?
-        .ok_or_else(|| BackendError::Other("no backup snapshot is available".into()))?;
+    let snapshot = match read_journal(paths)? {
+        Some(pending) => pending.snapshot,
+        None => load_latest_backup(paths)?
+            .ok_or_else(|| BackendError::Other("no backup snapshot is available".into()))?,
+    };
     restore_snapshot(backend, paths, &snapshot)?;
     Ok(snapshot)
 }
@@ -131,11 +154,12 @@ pub fn restore_baseline(
     backend: &dyn CursorBackend,
     paths: &AppPaths,
 ) -> Result<SystemSnapshot, BackendError> {
-    let snapshot = match load_baseline(paths)? {
+    let mut snapshot = match load_baseline(paths)? {
         Some(snapshot) => snapshot,
         None => load_oldest_backup(paths)?
             .ok_or_else(|| BackendError::Other("no baseline snapshot is available".into()))?,
     };
+    snapshot.active_theme = ActiveTheme::SystemDefault;
     restore_snapshot(backend, paths, &snapshot)?;
     Ok(snapshot)
 }
@@ -311,6 +335,76 @@ mod tests {
             .unwrap()
             .expect("journal is preserved");
         assert_eq!(pending.phase, "rollback_failed");
+        backend.fail_apply.store(false, Ordering::SeqCst);
+        assert!(apply_theme(&backend, &paths, &theme(), &ApplyOptions::default()).is_err());
+        assert_eq!(
+            pending_apply(&paths).unwrap().unwrap().snapshot.data,
+            pending.snapshot.data
+        );
+        backend.fail_restore.store(false, Ordering::SeqCst);
+        assert_eq!(
+            restore_latest(&backend, &paths).unwrap().data,
+            pending.snapshot.data
+        );
+        assert!(pending_apply(&paths).unwrap().is_none());
+    }
+
+    #[test]
+    fn restore_latest_reinstates_previous_theme_until_baseline_is_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::at(dir.path());
+        let backend = MockBackend::new();
+        let first = theme();
+        let mut second = theme();
+        second.id = "com.example.second".into();
+        apply_theme(&backend, &paths, &first, &ApplyOptions::default()).unwrap();
+        let applied = apply_theme(&backend, &paths, &second, &ApplyOptions::default()).unwrap();
+        assert_eq!(applied.snapshot.active_theme.id(), Some(first.id.as_str()));
+        assert_eq!(crate::list_backups(&paths).unwrap().len(), 2);
+        backend.fail_restore.store(true, Ordering::SeqCst);
+        assert!(restore_latest(&backend, &paths).is_err());
+        assert_eq!(load_active_theme(&paths).id(), Some(second.id.as_str()));
+
+        backend.fail_restore.store(false, Ordering::SeqCst);
+        let restored = restore_latest(&backend, &paths).unwrap();
+        assert_eq!(restored.active_theme, ActiveTheme::Theme(first.id));
+        assert_eq!(load_active_theme(&paths), restored.active_theme);
+        restore_baseline(&backend, &paths).unwrap();
+        assert_eq!(load_active_theme(&paths), ActiveTheme::SystemDefault);
+    }
+
+    #[test]
+    fn legacy_backup_without_theme_identity_stays_unknown_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::at(dir.path());
+        paths.ensure().unwrap();
+        let backend = MockBackend::new();
+        std::fs::write(
+            paths.root().join("active_theme.json"),
+            br#"{"theme_id":"com.example.old"}"#,
+        )
+        .unwrap();
+        assert_eq!(load_active_theme(&paths).id(), Some("com.example.old"));
+        std::fs::write(
+            paths.backup_path("backup-0000000000001.json"),
+            br#"{"schema_version":1,"platform":"Unknown","created_at_unix":1,"data":{}}"#,
+        )
+        .unwrap();
+        let restored = restore_latest(&backend, &paths).unwrap();
+        assert_eq!(restored.active_theme, ActiveTheme::Unknown);
+        assert_eq!(load_active_theme(&paths), ActiveTheme::Unknown);
+    }
+
+    #[test]
+    fn failure_to_record_active_theme_rolls_back_the_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::at(dir.path());
+        let backend = MockBackend::new();
+        std::fs::create_dir(paths.root().join("active_theme.json")).unwrap();
+        let err = apply_theme(&backend, &paths, &theme(), &ApplyOptions::default()).unwrap_err();
+        assert!(err.to_string().contains("could not record active theme"));
+        assert!(*backend.restored.lock().unwrap());
+        assert!(pending_apply(&paths).unwrap().is_none());
     }
 
     #[test]

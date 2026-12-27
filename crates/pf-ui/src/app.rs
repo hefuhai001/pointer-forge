@@ -14,9 +14,9 @@ use pf_backends::detect_backend;
 use pf_core::{AppPaths, RoleId, Theme, ThemeSummary};
 use pf_format::ThemeStore;
 use pf_platform::{
-    ApplyOptions, ApplyOutcome, BackendCapability, PendingApply, SupportLevel, SystemSnapshot,
-    apply_theme, baseline_path, list_backups, now_unix_millis, pending_apply, restore_baseline,
-    restore_latest,
+    ActiveTheme, ApplyOptions, ApplyOutcome, BackendCapability, PendingApply, SupportLevel,
+    SystemSnapshot, apply_theme, baseline_path, list_backups, load_active_theme, now_unix_millis,
+    pending_apply, restore_baseline, restore_latest,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -167,11 +167,6 @@ struct UiSettings {
     apply_size: Option<u16>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct ActiveThemeFile {
-    theme_id: String,
-}
-
 pub struct PointerForgeApp {
     paths: AppPaths,
     store: ThemeStore,
@@ -181,7 +176,7 @@ pub struct PointerForgeApp {
     view: View,
     summaries: Vec<ThemeSummary>,
     editor: Option<EditorState>,
-    active_theme_id: Option<String>,
+    active_theme: ActiveTheme,
     pending: Option<PendingApply>,
     icons: Arc<IconCache>,
     confirm: Option<ConfirmAction>,
@@ -244,7 +239,7 @@ impl PointerForgeApp {
                 let _ = std::fs::write(&builtins_marker, BUILTINS_VERSION);
             }
         }
-        let active_theme_id = load_active_theme(&paths);
+        let active_theme = load_active_theme(&paths);
         let pending = pending_apply(&paths).ok().flatten();
         let ai_config = load_ai_config(&paths);
 
@@ -257,7 +252,7 @@ impl PointerForgeApp {
             view: View::Library,
             summaries,
             editor: None,
-            active_theme_id,
+            active_theme,
             pending,
             icons: Arc::new(IconCache::new()),
             confirm: None,
@@ -653,8 +648,7 @@ impl PointerForgeApp {
         match result {
             TaskResult::Apply(Ok(outcome)) => {
                 let report = outcome.report;
-                self.active_theme_id = Some(report.theme_id.clone());
-                save_active_theme(&self.paths, &report.theme_id);
+                self.active_theme = ActiveTheme::Theme(report.theme_id);
                 self.pending = None;
                 let mut text = format!(
                     "{} '{}' · {} · {}",
@@ -692,11 +686,10 @@ impl PointerForgeApp {
                 );
             }
             TaskResult::Restore {
-                result: Ok(_snapshot),
+                result: Ok(snapshot),
                 default,
             } => {
-                self.active_theme_id = None;
-                clear_active_theme(&self.paths);
+                self.active_theme = snapshot.active_theme;
                 self.pending = None;
                 let message = if default {
                     self.lang.tr(
@@ -970,7 +963,7 @@ impl PointerForgeApp {
     }
 
     fn delete_theme(&mut self, theme_id: &str, theme_name: &str) {
-        if self.active_theme_id.as_deref() == Some(theme_id) {
+        if self.active_theme.id() == Some(theme_id) {
             self.set_status(
                 StatusKind::Warning,
                 self.lang.tr(
@@ -1263,7 +1256,7 @@ impl PointerForgeApp {
                             toggle_theme = true;
                         }
                         let can_restore = self.busy.is_none()
-                            && (self.active_theme_id.is_some()
+                            && (self.active_theme.id().is_some()
                                 || self.has_baseline()
                                 || self.has_backups());
                         if icon_button(
@@ -1311,26 +1304,36 @@ impl PointerForgeApp {
 
     fn active_chip(&self, ui: &mut Ui) {
         let p = self.palette();
-        let (text, color, tip) = if let Some(active_id) = &self.active_theme_id {
-            let name = self
-                .summaries
-                .iter()
-                .find(|summary| &summary.id == active_id)
-                .map(|summary| summary.name.clone())
-                .unwrap_or_else(|| active_id.clone());
-            (
-                name,
-                p.success,
-                self.lang.tr("当前生效的主题", "Currently active theme"),
-            )
-        } else {
-            (
-                self.lang.tr("系统默认", "System default").to_string(),
-                p.muted,
-                self.lang
-                    .tr("当前未应用自定义主题", "No custom theme applied"),
-            )
-        };
+        let (text, color, tip) =
+            if self.pending.is_some() || self.active_theme == ActiveTheme::Unknown {
+                (
+                    self.lang.tr("当前主题未知", "Unknown theme").to_string(),
+                    p.muted,
+                    self.lang.tr(
+                        "无法确认当前生效的主题",
+                        "The active theme could not be identified",
+                    ),
+                )
+            } else if let ActiveTheme::Theme(active_id) = &self.active_theme {
+                let name = self
+                    .summaries
+                    .iter()
+                    .find(|summary| &summary.id == active_id)
+                    .map(|summary| summary.name.clone())
+                    .unwrap_or_else(|| active_id.clone());
+                (
+                    name,
+                    p.success,
+                    self.lang.tr("当前生效的主题", "Currently active theme"),
+                )
+            } else {
+                (
+                    self.lang.tr("系统默认", "System default").to_string(),
+                    p.muted,
+                    self.lang
+                        .tr("当前未应用自定义主题", "No custom theme applied"),
+                )
+            };
         let response = egui::Frame::NONE
             .fill(p.control)
             .corner_radius(12)
@@ -1881,7 +1884,7 @@ impl PointerForgeApp {
     fn theme_card(&mut self, ui: &mut Ui, summary: &ThemeSummary) {
         let p = self.palette();
         let icons = self.icons.clone();
-        let active = self.active_theme_id.as_deref() == Some(summary.id.as_str());
+        let active = self.active_theme.id() == Some(summary.id.as_str());
         let texture_id = self.library_preview(ui.ctx(), &summary.id);
         let mut action: Option<ThemeAction> = None;
         let border = if active { p.accent } else { p.border };
@@ -3529,30 +3532,6 @@ fn load_settings(paths: &AppPaths) -> UiSettings {
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
-}
-
-fn load_active_theme(paths: &AppPaths) -> Option<String> {
-    let path = paths.root().join("active_theme.json");
-    let bytes = std::fs::read(path).ok()?;
-    let active: ActiveThemeFile = serde_json::from_slice(&bytes).ok()?;
-    if active.theme_id.is_empty() {
-        None
-    } else {
-        Some(active.theme_id)
-    }
-}
-
-fn save_active_theme(paths: &AppPaths, theme_id: &str) {
-    let active = ActiveThemeFile {
-        theme_id: theme_id.to_string(),
-    };
-    if let Ok(bytes) = serde_json::to_vec_pretty(&active) {
-        let _ = std::fs::write(paths.root().join("active_theme.json"), bytes);
-    }
-}
-
-fn clear_active_theme(paths: &AppPaths) {
-    let _ = std::fs::remove_file(paths.root().join("active_theme.json"));
 }
 
 fn open_path(path: &Path) {

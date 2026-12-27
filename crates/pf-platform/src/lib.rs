@@ -9,12 +9,12 @@ pub mod service;
 mod util;
 
 pub use backend::{
-    ApplyOptions, ApplyReport, BackendCapability, CheckResult, CursorBackend, PlatformKind,
-    SupportLevel, SystemSnapshot, VerifyReport, now_unix, now_unix_millis,
+    ActiveTheme, ApplyOptions, ApplyReport, BackendCapability, CheckResult, CursorBackend,
+    PlatformKind, SupportLevel, SystemSnapshot, VerifyReport, now_unix, now_unix_millis,
 };
 pub use backup::{
-    baseline_path, ensure_baseline, list_backups, load_baseline, load_latest_backup,
-    load_oldest_backup, save_backup, save_baseline,
+    baseline_path, ensure_baseline, list_backups, load_active_theme, load_baseline,
+    load_latest_backup, load_oldest_backup, save_backup, save_baseline,
 };
 pub use error::BackendError;
 pub use export_only::ExportOnlyBackend;

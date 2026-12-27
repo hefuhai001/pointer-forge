@@ -104,12 +104,35 @@ pub struct ApplyOptions {
     pub size_px: Option<u16>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActiveTheme {
+    SystemDefault,
+    // Keep the existing active_theme.json representation for named themes.
+    #[serde(rename = "theme_id")]
+    Theme(String),
+    #[default]
+    Unknown,
+}
+
+impl ActiveTheme {
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            Self::Theme(id) => Some(id),
+            Self::SystemDefault | Self::Unknown => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SystemSnapshot {
     pub schema_version: u32,
     pub platform: PlatformKind,
     pub created_at_unix: u64,
     pub data: serde_json::Value,
+    /// Older snapshots did not record the theme and may not represent the baseline.
+    #[serde(default)]
+    pub active_theme: ActiveTheme,
 }
 
 impl SystemSnapshot {
@@ -119,6 +142,7 @@ impl SystemSnapshot {
             platform,
             created_at_unix: now_unix(),
             data,
+            active_theme: ActiveTheme::Unknown,
         }
     }
 }
