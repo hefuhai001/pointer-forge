@@ -940,30 +940,28 @@ impl PointerForgeApp {
                 return;
             }
         };
-        let out_dir = self.paths.root().join("exports").join(theme_id);
-        let result = (|| -> Result<(), String> {
-            std::fs::create_dir_all(&out_dir).map_err(|err| err.to_string())?;
-            pf_format::export_pforge(&theme, &out_dir.join("theme.pforge"))
-                .map_err(|err| err.to_string())?;
-            pf_format::export_cur_ani(&theme, &out_dir.join("win"))
-                .map_err(|err| err.to_string())?;
-            let name = format!("pforge-{}", theme.id.replace('.', "-"));
-            pf_format::export_xcursor_theme(&theme, &out_dir.join("xcursor"), &name)
-                .map_err(|err| err.to_string())?;
-            Ok(())
-        })();
+        self.show_export_result(export_theme_files(&self.paths, &theme), false);
+    }
+
+    fn show_export_result(&mut self, result: Result<PathBuf, pf_format::FormatError>, dirty: bool) {
         match result {
-            Ok(()) => self.set_status(
-                StatusKind::Success,
-                format!(
-                    "{}: {}",
+            Ok(out_dir) => {
+                let message = if dirty {
+                    self.lang.tr(
+                        "已导出当前编辑版本（未保存到主题库）到",
+                        "Exported current edits (not saved to the library) to",
+                    )
+                } else {
                     self.lang.tr(
                         "已导出 .pforge、Windows 与 Xcursor 格式到",
-                        "Exported .pforge, Windows, and Xcursor formats to"
-                    ),
-                    out_dir.display()
-                ),
-            ),
+                        "Exported .pforge, Windows, and Xcursor formats to",
+                    )
+                };
+                self.set_status(
+                    StatusKind::Success,
+                    format!("{message}: {}", out_dir.display()),
+                );
+            }
             Err(err) => self.set_status(
                 StatusKind::Error,
                 format!("{}: {err}", self.lang.tr("导出失败", "Export failed")),
@@ -2045,13 +2043,9 @@ impl PointerForgeApp {
 
         let p = self.palette();
         let icons = self.icons.clone();
-        let (theme_id, theme_name, dirty) = {
+        let (theme_name, dirty) = {
             let editor = self.editor.as_ref().unwrap();
-            (
-                editor.theme.id.clone(),
-                editor.theme.name.clone(),
-                editor.dirty,
-            )
+            (editor.theme.name.clone(), editor.dirty)
         };
         let can_apply = self.can_apply();
         let mut header_action: Option<EditorHeaderAction> = None;
@@ -2123,7 +2117,10 @@ impl PointerForgeApp {
                 self.save_editor();
             }
             Some(EditorHeaderAction::Export) => {
-                self.export_theme(&theme_id);
+                if let Some(editor) = &self.editor {
+                    let result = export_theme_files(&self.paths, &editor.theme);
+                    self.show_export_result(result, editor.dirty);
+                }
             }
             Some(EditorHeaderAction::Apply) => {
                 self.apply_from_editor();
@@ -3484,6 +3481,46 @@ fn is_image_path(path: &Path) -> bool {
             .as_deref(),
         Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "svg")
     )
+}
+
+fn export_theme_files(paths: &AppPaths, theme: &Theme) -> Result<PathBuf, pf_format::FormatError> {
+    theme.validate()?;
+    let out_dir = paths.root().join("exports").join(&theme.id);
+    pf_format::export_pforge(theme, &out_dir.join("theme.pforge"))?;
+    pf_format::export_cur_ani(theme, &out_dir.join("win"))?;
+    let name = format!("pforge-{}", theme.id.replace('.', "-"));
+    pf_format::export_xcursor_theme(theme, &out_dir.join("xcursor"), &name)?;
+    Ok(out_dir)
+}
+
+#[test]
+fn exports_unsaved_edits_without_changing_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::at(dir.path());
+    let store = ThemeStore::open(paths.clone()).unwrap();
+    let mut theme = pf_render::sample_theme();
+    store.save(&theme).unwrap();
+    let original = theme.roles[&RoleId::Arrow].variants[0].hotspot;
+    let hotspot = (9, 8);
+    assert_ne!(original, hotspot);
+    theme.roles.get_mut(&RoleId::Arrow).unwrap().variants[0].hotspot = hotspot;
+    theme.roles.get_mut(&RoleId::Busy).unwrap().variants[0].frames[0].delay_ms = 200;
+
+    let out = export_theme_files(&paths, &theme).unwrap();
+    let package = pf_format::read_pforge(&out.join("theme.pforge")).unwrap();
+    assert_eq!(package.roles[&RoleId::Arrow].variants[0].hotspot, hotspot);
+    let cur = pf_format::parse_cur(&std::fs::read(out.join("win/arrow.cur")).unwrap()).unwrap();
+    assert_eq!(cur[0].hotspot, hotspot);
+    let ani = pf_format::parse_ani(&std::fs::read(out.join("win/busy.ani")).unwrap()).unwrap();
+    assert_eq!(ani.frames[0].delay_ms, 200);
+    let xcursor =
+        pf_format::parse_xcursor(&std::fs::read(out.join("xcursor/cursors/left_ptr")).unwrap())
+            .unwrap();
+    assert_eq!(xcursor[0].hotspot, hotspot);
+    assert_eq!(
+        store.load(&theme.id).unwrap().roles[&RoleId::Arrow].variants[0].hotspot,
+        original
+    );
 }
 
 fn load_settings(paths: &AppPaths) -> UiSettings {
