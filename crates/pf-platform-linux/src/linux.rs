@@ -181,7 +181,7 @@ impl LinuxBackend {
                     warnings: Vec::new(),
                 })
             }
-            DesktopKind::Sway => match run_command(
+            DesktopKind::Sway => run_command(
                 "swaymsg",
                 &[
                     "seat",
@@ -190,46 +190,36 @@ impl LinuxBackend {
                     theme_name,
                     size_string.as_str(),
                 ],
-            ) {
-                Ok(_) => Ok(AdapterOutcome {
-                    applied: true,
-                    warnings: vec![
-                        "Sway may need a config reload and running apps may need a restart.".into(),
-                    ],
-                }),
-                Err(err) => Ok(AdapterOutcome {
-                    applied: false,
-                    warnings: vec![format!(
-                        "Theme installed, but Sway could not be updated automatically ({err}). Add 'seat seat0 xcursor_theme {theme_name} {size}' to your Sway config."
-                    )],
-                }),
-            },
-            DesktopKind::Hyprland => {
-                match run_command("hyprctl", &["setcursor", theme_name, size_string.as_str()]) {
-                    Ok(_) => Ok(AdapterOutcome {
-                        applied: true,
-                        warnings: vec![
-                            "Hyprland may require restarting apps to pick up the new cursor theme."
-                                .into(),
-                        ],
-                    }),
-                    Err(err) => Ok(AdapterOutcome {
-                        applied: false,
-                        warnings: vec![format!(
-                            "Theme installed, but Hyprland could not be updated automatically ({err}). Run 'hyprctl setcursor {theme_name} {size}' manually."
-                        )],
-                    }),
-                }
-            }
-            DesktopKind::Other => Ok(AdapterOutcome {
-                applied: false,
-                warnings: vec![format!(
-                    "Theme installed at {}. Select '{theme_name}' manually in your desktop environment.",
-                    self.theme_dir(theme_name)
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_else(|_| "~/.local/share/icons".into())
-                )],
+            )
+            .map(|_| AdapterOutcome {
+                applied: true,
+                warnings: vec![
+                    "Sway may need a config reload and running apps may need a restart.".into(),
+                ],
+            })
+            .map_err(|err| {
+                BackendError::Platform(format!(
+                    "could not update Sway automatically: {err}; add 'seat seat0 xcursor_theme {theme_name} {size}' to your Sway config"
+                ))
             }),
+            DesktopKind::Hyprland => run_command(
+                "hyprctl",
+                &["setcursor", theme_name, size_string.as_str()],
+            )
+            .map(|_| AdapterOutcome {
+                applied: true,
+                warnings: vec![
+                    "Hyprland may require restarting apps to pick up the new cursor theme.".into(),
+                ],
+            })
+            .map_err(|err| {
+                BackendError::Platform(format!(
+                    "could not update Hyprland automatically: {err}; run 'hyprctl setcursor {theme_name} {size}' manually"
+                ))
+            }),
+            DesktopKind::Other => Err(BackendError::Unavailable(
+                "the detected desktop environment has no supported cursor adapter".into(),
+            )),
         }
     }
 
@@ -459,7 +449,7 @@ impl CursorBackend for LinuxBackend {
         let session = self.session();
         let desktop = self.desktop();
         let platform = self.platform();
-        match session {
+        let mut capability = match session {
             SessionKind::Unknown => BackendCapability {
                 platform: PlatformKind::Unknown,
                 backend_name: "linux-xcursor".into(),
@@ -506,7 +496,18 @@ impl CursorBackend for LinuxBackend {
                     desktop.display_name()
                 ),
             },
+        };
+        if matches!(desktop, DesktopKind::Other) && !matches!(session, SessionKind::Unknown) {
+            capability.level = SupportLevel::L3;
+            capability.available = false;
+            capability.limitations.push(
+                "The detected desktop environment has no supported cursor adapter; system application is disabled.".into(),
+            );
+            capability.details =
+                "PointerForge can export themes, but cannot apply them to this desktop environment."
+                    .into();
         }
+        capability
     }
 
     fn snapshot(&self) -> Result<SystemSnapshot, BackendError> {
@@ -649,8 +650,8 @@ impl CursorBackend for LinuxBackend {
         } else {
             verify.push(
                 "desktop adapter",
-                true,
-                "theme installed; manual selection is required",
+                false,
+                "the desktop setting was not applied; no active theme is reported",
             );
         }
         verify.finish()
@@ -710,4 +711,64 @@ fn try_command(program: &str, args: &[&str]) -> Option<String> {
 #[allow(dead_code)]
 fn path_is_inside(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pf_core::AppPaths;
+
+    #[test]
+    fn unsupported_desktop_adapter_returns_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = LinuxBackend::new(AppPaths::at(dir.path()));
+        let error = backend
+            .apply_adapter(DesktopKind::Other, "pforge-test", 32)
+            .unwrap_err();
+        assert!(matches!(error, BackendError::Unavailable(_)));
+    }
+
+    #[test]
+    fn an_unapplied_desktop_adapter_cannot_verify_successfully() {
+        let dir = tempfile::tempdir().unwrap();
+        let theme_dir = dir.path().join("pforge-test");
+        std::fs::create_dir_all(theme_dir.join("cursors")).unwrap();
+        std::fs::write(theme_dir.join("cursors/left_ptr"), b"cursor").unwrap();
+        std::fs::write(theme_dir.join("index.theme"), b"[Icon Theme]").unwrap();
+        std::fs::write(theme_dir.join(".pointerforge"), "com.example.test").unwrap();
+
+        let backend = LinuxBackend::new(AppPaths::at(dir.path()));
+        let data = LinuxApplyData {
+            theme_id: "com.example.test".into(),
+            theme_name: "pforge-test".into(),
+            theme_dir: theme_dir.to_string_lossy().into_owned(),
+            session: SessionKind::Wayland,
+            desktop: DesktopKind::Other,
+            size_px: 32,
+            adapter_applied: false,
+        };
+        let report = ApplyReport {
+            backend: "linux-xcursor".into(),
+            platform: PlatformKind::LinuxWayland,
+            level: SupportLevel::L2,
+            theme_id: data.theme_id.clone(),
+            theme_name: "Test".into(),
+            installed_paths: vec![theme_dir],
+            changed_items: Vec::new(),
+            warnings: Vec::new(),
+            requires_restart: false,
+            verification: VerifyReport::new(),
+            platform_data: serde_json::to_value(data).unwrap(),
+            applied_at_unix: now_unix(),
+        };
+
+        let verification = backend.verify(&report);
+        assert!(!verification.ok);
+        assert!(
+            verification
+                .checks
+                .iter()
+                .any(|check| check.name == "desktop adapter" && !check.ok)
+        );
+    }
 }
