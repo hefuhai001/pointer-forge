@@ -51,13 +51,17 @@ pub fn apply_theme(
             let verification = backend.verify(&report);
             report.verification = verification.clone();
             if !verification.ok {
-                let _ = backend.restore(&snapshot);
-                let _ = clear_journal(paths);
-                return Err(BackendError::VerificationFailed(format!(
+                let reason = format!(
                     "{} of {} checks failed",
                     verification.checks.iter().filter(|check| !check.ok).count(),
                     verification.checks.len()
-                )));
+                );
+                return match rollback_after_failure(backend, paths, &snapshot, &pending) {
+                    Ok(()) => Err(BackendError::VerificationFailed(reason)),
+                    Err(rollback_err) => Err(BackendError::Other(format!(
+                        "verification failed: {reason}; {rollback_err}"
+                    ))),
+                };
             }
             clear_journal(paths)?;
             Ok(ApplyOutcome {
@@ -66,12 +70,40 @@ pub fn apply_theme(
                 backup_path,
             })
         }
-        Err(err) => {
-            let _ = backend.restore(&snapshot);
-            let _ = clear_journal(paths);
-            Err(err)
-        }
+        Err(err) => match rollback_after_failure(backend, paths, &snapshot, &pending) {
+            Ok(()) => Err(err),
+            Err(rollback_err) => Err(BackendError::Other(format!(
+                "apply failed: {err}; {rollback_err}"
+            ))),
+        },
     }
+}
+
+fn rollback_after_failure(
+    backend: &dyn CursorBackend,
+    paths: &AppPaths,
+    snapshot: &SystemSnapshot,
+    pending: &PendingApply,
+) -> Result<(), BackendError> {
+    if let Err(rollback_err) = backend.restore(snapshot) {
+        let mut failed_pending = pending.clone();
+        failed_pending.phase = "rollback_failed".into();
+        let journal_note = match write_journal(paths, &failed_pending) {
+            Ok(()) => " transaction journal preserved for recovery.".to_string(),
+            Err(journal_err) => format!(
+                " transaction journal could not be updated ({journal_err}); the existing journal was retained."
+            ),
+        };
+        return Err(BackendError::Other(format!(
+            "automatic rollback failed: {rollback_err}.{journal_note}"
+        )));
+    }
+
+    clear_journal(paths).map_err(|err| {
+        BackendError::Other(format!(
+            "rollback succeeded, but clearing the transaction journal failed: {err}"
+        ))
+    })
 }
 
 pub fn restore_snapshot(
@@ -127,6 +159,7 @@ mod tests {
     struct MockBackend {
         fail_apply: AtomicBool,
         fail_verify: AtomicBool,
+        fail_restore: AtomicBool,
         restored: Mutex<bool>,
         snapshot_seq: AtomicUsize,
     }
@@ -136,6 +169,7 @@ mod tests {
             Self {
                 fail_apply: AtomicBool::new(false),
                 fail_verify: AtomicBool::new(false),
+                fail_restore: AtomicBool::new(false),
                 restored: Mutex::new(false),
                 snapshot_seq: AtomicUsize::new(0),
             }
@@ -201,6 +235,9 @@ mod tests {
         }
 
         fn restore(&self, _snapshot: &SystemSnapshot) -> Result<(), BackendError> {
+            if self.fail_restore.load(Ordering::SeqCst) {
+                return Err(BackendError::Platform("simulated restore failure".into()));
+            }
             *self.restored.lock().unwrap() = true;
             Ok(())
         }
@@ -257,6 +294,23 @@ mod tests {
         assert!(matches!(err, BackendError::VerificationFailed(_)));
         assert!(*backend.restored.lock().unwrap());
         assert!(pending_apply(&paths).unwrap().is_none());
+    }
+
+    #[test]
+    fn failed_rollback_preserves_journal_for_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::at(dir.path());
+        let backend = MockBackend::new();
+        backend.fail_apply.store(true, Ordering::SeqCst);
+        backend.fail_restore.store(true, Ordering::SeqCst);
+
+        let err = apply_theme(&backend, &paths, &theme(), &ApplyOptions::default()).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("automatic rollback failed"));
+        let pending = pending_apply(&paths)
+            .unwrap()
+            .expect("journal is preserved");
+        assert_eq!(pending.phase, "rollback_failed");
     }
 
     #[test]
