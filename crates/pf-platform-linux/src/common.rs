@@ -140,16 +140,30 @@ pub fn parse_gsettings_u32(output: &str) -> Option<u32> {
 }
 
 pub fn sanitize_theme_name(id: &str) -> String {
-    let mut out = String::from("pforge-");
+    const MAX_NAME_LEN: usize = 64;
+    const HASH_LEN: usize = 16;
+    let mut prefix = String::from("pforge-");
     for ch in id.chars() {
         if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-        } else if !out.ends_with('-') && !out.ends_with('_') {
-            out.push('-');
+            prefix.push(ch.to_ascii_lowercase());
+        } else if !prefix.ends_with('-') && !prefix.ends_with('_') {
+            prefix.push('-');
         }
     }
-    let trimmed = out.trim_end_matches(['-', '_']).to_string();
-    trimmed.chars().take(48).collect()
+    let prefix = prefix.trim_end_matches(['-', '_']);
+    let prefix_len = MAX_NAME_LEN - HASH_LEN - 1;
+    let prefix: String = prefix.chars().take(prefix_len).collect();
+    let hash = hash_theme_id(id);
+    format!("{prefix}-{hash:016x}")
+}
+
+fn hash_theme_id(id: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in id.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
 }
 
 #[cfg(test)]
@@ -191,12 +205,18 @@ mod tests {
     }
 
     #[test]
-    fn sanitizes_theme_names() {
-        assert_eq!(
-            sanitize_theme_name("com.example.aurora"),
-            "pforge-com-example-aurora"
-        );
-        assert_eq!(sanitize_theme_name("../../evil"), "pforge-evil");
-        assert_eq!(sanitize_theme_name(""), "pforge");
+    fn sanitizes_theme_names_without_collisions_from_normalization() {
+        let dotted = sanitize_theme_name("com.example.aurora");
+        let dashed = sanitize_theme_name("com-example-aurora");
+        assert!(dotted.starts_with("pforge-com-example-aurora-"));
+        assert!(dashed.starts_with("pforge-com-example-aurora-"));
+        assert_ne!(dotted, dashed);
+        assert!(dotted.len() <= 64);
+        assert!(sanitize_theme_name("../../evil").starts_with("pforge-evil-"));
+        assert!(sanitize_theme_name("").starts_with("pforge-"));
+
+        let long_a = sanitize_theme_name("abcdefghijklmnopqrstuvwxyz-0123456789-a");
+        let long_b = sanitize_theme_name("abcdefghijklmnopqrstuvwxyz-0123456789-b");
+        assert_ne!(long_a, long_b);
     }
 }

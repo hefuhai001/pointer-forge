@@ -558,16 +558,7 @@ impl CursorBackend for LinuxBackend {
 
         let theme_name = sanitize_theme_name(&theme.id);
         let target_dir = self.theme_dir(&theme_name)?;
-        if target_dir.exists() {
-            if target_dir.join(".pointerforge").is_file() {
-                std::fs::remove_dir_all(&target_dir)?;
-            } else {
-                return Err(BackendError::Platform(format!(
-                    "{} already exists and was not created by PointerForge",
-                    target_dir.display()
-                )));
-            }
-        }
+        remove_owned_theme_dir(&target_dir, &theme.id)?;
         if let Some(parent) = target_dir.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -737,6 +728,27 @@ impl CursorBackend for LinuxBackend {
     }
 }
 
+fn remove_owned_theme_dir(target_dir: &Path, theme_id: &str) -> Result<(), BackendError> {
+    if !target_dir.exists() {
+        return Ok(());
+    }
+    let marker = target_dir.join(".pointerforge");
+    let owner = std::fs::read_to_string(&marker).map_err(|err| {
+        BackendError::Platform(format!(
+            "read PointerForge ownership marker {}: {err}",
+            marker.display()
+        ))
+    })?;
+    if owner.trim() != theme_id {
+        return Err(BackendError::Platform(format!(
+            "{} is owned by a different PointerForge theme",
+            target_dir.display()
+        )));
+    }
+    std::fs::remove_dir_all(target_dir)?;
+    Ok(())
+}
+
 fn verify_adapter_state(
     backend: &LinuxBackend,
     desktop: DesktopKind,
@@ -847,6 +859,18 @@ fn path_is_inside(path: &Path, root: &Path) -> bool {
 mod tests {
     use super::*;
     use pf_core::AppPaths;
+
+    #[test]
+    fn refuses_to_remove_theme_owned_by_another_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("pforge-collision");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join(".pointerforge"), "com.example.first").unwrap();
+
+        let error = remove_owned_theme_dir(&target, "com-example-first").unwrap_err();
+        assert!(error.to_string().contains("owned by a different"));
+        assert!(target.is_dir());
+    }
 
     #[test]
     fn unsupported_desktop_adapter_returns_an_error() {
