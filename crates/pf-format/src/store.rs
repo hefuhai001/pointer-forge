@@ -117,16 +117,9 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FormatError> {
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
-    match temp.persist(path) {
-        Ok(_) => Ok(()),
-        Err(err) => {
-            let _ = std::fs::remove_file(path);
-            err.file
-                .persist(path)
-                .map_err(|persist_err| FormatError::Io(persist_err.error))?;
-            Ok(())
-        }
-    }
+    temp.persist(path)
+        .map(|_| ())
+        .map_err(|err| FormatError::Io(err.error))
 }
 
 #[cfg(test)]
@@ -175,6 +168,17 @@ mod tests {
         let summaries = store.list().unwrap();
         assert_eq!(summaries.len(), 1);
         assert_eq!(summaries[0].id, "com.example.one");
+    }
+
+    #[test]
+    fn atomic_write_replaces_an_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        std::fs::write(&path, b"old state").unwrap();
+
+        atomic_write(&path, b"new state").unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"new state");
     }
 
     #[test]
