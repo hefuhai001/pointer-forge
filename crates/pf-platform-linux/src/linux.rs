@@ -262,9 +262,11 @@ impl LinuxBackend {
             )
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty()),
-            _ => std::env::var("XCURSOR_THEME")
-                .ok()
-                .filter(|value| !value.is_empty()),
+            DesktopKind::Sway => try_command("swaymsg", &["-t", "get_seats", "-r"])
+                .and_then(|output| parse_sway_seat_string(&output, "xcursor_theme")),
+            DesktopKind::Hyprland => try_command("hyprctl", &["getoption", "cursor:theme", "-j"])
+                .and_then(|output| parse_hypr_string_option(&output)),
+            DesktopKind::Other => None,
         }
     }
 
@@ -305,9 +307,11 @@ impl LinuxBackend {
                 &["-c", "xsettings", "-p", "/Gtk/CursorThemeSize"],
             )
             .and_then(|value| value.trim().parse::<u32>().ok()),
-            _ => std::env::var("XCURSOR_SIZE")
-                .ok()
-                .and_then(|value| value.trim().parse::<u32>().ok()),
+            DesktopKind::Sway => try_command("swaymsg", &["-t", "get_seats", "-r"])
+                .and_then(|output| parse_sway_seat_u32(&output, "xcursor_size")),
+            DesktopKind::Hyprland => try_command("hyprctl", &["getoption", "cursor:size", "-j"])
+                .and_then(|output| parse_hypr_integer_option(&output)),
+            DesktopKind::Other => None,
         }
     }
 
@@ -427,17 +431,29 @@ impl LinuxBackend {
                 );
             }
             DesktopKind::Sway | DesktopKind::Hyprland => {
+                let current_theme = self.read_previous_theme(desktop);
+                let theme_ok = current_theme.as_deref() == Some(theme_name);
                 verify.push(
-                    "compositor adapter",
-                    true,
-                    "adapter command completed; compositor read-back is not available",
+                    format!("{} cursor theme", desktop.display_name()),
+                    theme_ok,
+                    current_theme
+                        .unwrap_or_else(|| format!("expected {theme_name}, but read-back failed")),
+                );
+                let current_size = self.read_previous_size(desktop);
+                let size_ok = current_size == Some(size);
+                verify.push(
+                    format!("{} cursor size", desktop.display_name()),
+                    size_ok,
+                    current_size
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| format!("expected {size}, but read-back failed")),
                 );
             }
             DesktopKind::Other => {
                 verify.push(
-                    "manual selection",
-                    true,
-                    "theme installed; desktop environment requires manual selection",
+                    "desktop adapter",
+                    false,
+                    "the desktop environment has no supported cursor adapter",
                 );
             }
         }
@@ -660,6 +676,42 @@ impl CursorBackend for LinuxBackend {
     fn restore(&self, snapshot: &SystemSnapshot) -> Result<(), BackendError> {
         let snapshot: LinuxSnapshot = serde_json::from_value(snapshot.data.clone())
             .map_err(|err| BackendError::Platform(format!("invalid Linux snapshot: {err}")))?;
+        let adapter_desktop = matches!(
+            snapshot.desktop,
+            DesktopKind::Gnome
+                | DesktopKind::Kde
+                | DesktopKind::Xfce
+                | DesktopKind::Sway
+                | DesktopKind::Hyprland
+        );
+        let previous_theme = if adapter_desktop {
+            Some(snapshot.previous_theme.as_deref().ok_or_else(|| {
+                BackendError::Platform(format!(
+                    "cannot restore {} because its previous cursor theme could not be read",
+                    snapshot.desktop.display_name()
+                ))
+            })?)
+        } else {
+            None
+        };
+        let previous_size = if matches!(snapshot.desktop, DesktopKind::Sway | DesktopKind::Hyprland)
+        {
+            Some(snapshot.previous_size.ok_or_else(|| {
+                BackendError::Platform(format!(
+                    "cannot restore {} because its previous cursor size could not be read",
+                    snapshot.desktop.display_name()
+                ))
+            })?)
+        } else {
+            snapshot.previous_size
+        };
+
+        if let Some(previous_theme) = previous_theme {
+            let size = previous_size.unwrap_or(32).clamp(16, 128);
+            self.apply_adapter(snapshot.desktop, previous_theme, size)?;
+            verify_adapter_state(self, snapshot.desktop, previous_theme, size)?;
+        }
+
         let existing: std::collections::BTreeSet<&str> = snapshot
             .existing_pointerforge_dirs
             .iter()
@@ -681,12 +733,41 @@ impl CursorBackend for LinuxBackend {
                 }
             }
         }
-        if let Some(previous_theme) = snapshot.previous_theme.as_deref() {
-            let size = snapshot.previous_size.unwrap_or(32).clamp(16, 128);
-            self.apply_adapter(snapshot.desktop, previous_theme, size)?;
-        }
         Ok(())
     }
+}
+
+fn verify_adapter_state(
+    backend: &LinuxBackend,
+    desktop: DesktopKind,
+    expected_theme: &str,
+    expected_size: u32,
+) -> Result<(), BackendError> {
+    let actual_theme = backend.read_previous_theme(desktop).ok_or_else(|| {
+        BackendError::Platform(format!(
+            "could not read back the restored {} cursor theme",
+            desktop.display_name()
+        ))
+    })?;
+    if actual_theme != expected_theme {
+        return Err(BackendError::Platform(format!(
+            "{} cursor theme read-back was '{actual_theme}', expected '{expected_theme}'",
+            desktop.display_name()
+        )));
+    }
+    let actual_size = backend.read_previous_size(desktop).ok_or_else(|| {
+        BackendError::Platform(format!(
+            "could not read back the restored {} cursor size",
+            desktop.display_name()
+        ))
+    })?;
+    if actual_size != expected_size {
+        return Err(BackendError::Platform(format!(
+            "{} cursor size read-back was {actual_size}, expected {expected_size}",
+            desktop.display_name()
+        )));
+    }
+    Ok(())
 }
 
 fn run_command(program: &str, args: &[&str]) -> Result<String, BackendError> {
@@ -708,6 +789,55 @@ fn try_command(program: &str, args: &[&str]) -> Option<String> {
     run_command(program, args).ok()
 }
 
+fn parse_sway_seat(output: &str) -> Option<serde_json::Value> {
+    serde_json::from_str::<serde_json::Value>(output)
+        .ok()?
+        .as_array()?
+        .iter()
+        .find(|seat| seat.get("name").and_then(serde_json::Value::as_str) == Some("seat0"))
+        .cloned()
+}
+
+fn parse_sway_seat_string(output: &str, key: &str) -> Option<String> {
+    let value = parse_sway_seat(output)?
+        .get(key)?
+        .as_str()?
+        .trim()
+        .to_string();
+    (!value.is_empty()).then_some(value)
+}
+
+fn parse_sway_seat_u32(output: &str, key: &str) -> Option<u32> {
+    let seat = parse_sway_seat(output)?;
+    let value = seat.get(key)?;
+    value
+        .as_u64()
+        .and_then(|value| u32::try_from(value).ok())
+        .or_else(|| value.as_str()?.trim().parse::<u32>().ok())
+}
+
+fn parse_hypr_option(output: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(output).ok()
+}
+
+fn parse_hypr_string_option(output: &str) -> Option<String> {
+    let value = parse_hypr_option(output)?
+        .get("str")
+        .and_then(serde_json::Value::as_str)?
+        .trim()
+        .to_string();
+    (!value.is_empty()).then_some(value)
+}
+
+fn parse_hypr_integer_option(output: &str) -> Option<u32> {
+    let option = parse_hypr_option(output)?;
+    let value = option.get("int")?;
+    value
+        .as_i64()
+        .and_then(|value| u32::try_from(value).ok())
+        .or_else(|| value.as_str()?.trim().parse::<u32>().ok())
+}
+
 #[allow(dead_code)]
 fn path_is_inside(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
@@ -726,6 +856,55 @@ mod tests {
             .apply_adapter(DesktopKind::Other, "pforge-test", 32)
             .unwrap_err();
         assert!(matches!(error, BackendError::Unavailable(_)));
+    }
+
+    #[test]
+    fn parses_sway_cursor_settings_from_seat_zero() {
+        let output = r#"[{"name":"seat0","xcursor_theme":"Adwaita","xcursor_size":24}]"#;
+        assert_eq!(
+            parse_sway_seat_string(output, "xcursor_theme").as_deref(),
+            Some("Adwaita")
+        );
+        assert_eq!(parse_sway_seat_u32(output, "xcursor_size"), Some(24));
+        assert!(
+            parse_sway_seat_string(
+                r#"[{"name":"seat1","xcursor_theme":"Other"}]"#,
+                "xcursor_theme"
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn parses_hyprland_cursor_settings() {
+        assert_eq!(
+            parse_hypr_string_option(r#"{"str":"Breeze","set":true}"#).as_deref(),
+            Some("Breeze")
+        );
+        assert_eq!(
+            parse_hypr_integer_option(r#"{"int":32,"set":true}"#),
+            Some(32)
+        );
+    }
+
+    #[test]
+    fn restore_rejects_sway_snapshot_without_previous_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = LinuxBackend::new(AppPaths::at(dir.path()));
+        let snapshot = SystemSnapshot::new(
+            PlatformKind::LinuxWayland,
+            serde_json::to_value(LinuxSnapshot {
+                session: SessionKind::Wayland,
+                desktop: DesktopKind::Sway,
+                previous_theme: None,
+                previous_size: None,
+                existing_pointerforge_dirs: Vec::new(),
+            })
+            .unwrap(),
+        );
+
+        let error = backend.restore(&snapshot).unwrap_err();
+        assert!(error.to_string().contains("cannot restore Sway"));
     }
 
     #[test]
